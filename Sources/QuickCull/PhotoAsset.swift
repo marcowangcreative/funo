@@ -112,6 +112,12 @@ enum FolderScanner {
         let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         let size = Int64(values?.fileSize ?? 0)
         let mtime = values?.contentModificationDate?.timeIntervalSince1970 ?? 0
+        // CR3: one 64 KB read of moov instead of ImageIO's ~25 reads.
+        if CR3FastRead.isCR3(url), let fast = CR3FastRead.capture(url),
+           let parsed = CaptureSort.parse(dateTime: fast.dateTimeOriginal, subsec: fast.subsecTimeOriginal) {
+            return CaptureRead(hasDate: true, seconds: parsed.seconds, subsecMillis: parsed.millis,
+                               size: size, mtime: mtime)
+        }
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

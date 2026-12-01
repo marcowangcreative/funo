@@ -54,7 +54,7 @@ final class WorkRunner {
         }
     }
 
-    /// Three paces. A real card (`volumeIsRemovable`) gets 2 reads. An
+    /// Three paces. A real card (`volumeIsRemovable`) gets 4–6 reads. An
     /// external SSD that is not removable media — including exFAT — gets
     /// max(4, cores-2). The internal disk gets max(4, cores-1). Treating
     /// every external SSD as a card starved the cores and read as load lag.

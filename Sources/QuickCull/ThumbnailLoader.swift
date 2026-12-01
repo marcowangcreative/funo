@@ -567,6 +567,20 @@ final class ThumbnailLoader {
 
     private enum DecodeKind { case embedded, full }
 
+    private static func decodeCR3Preview(url: URL, maxPixel: CGFloat) -> NSImage? {
+        guard let preview = CR3FastRead.preview(url),
+              let source = CGImageSourceCreateWithData(preview.jpeg as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel
+        ]
+        guard var cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let degrees = ImageTransform.degreesCW(fromEXIFOrientation: preview.orientation)
+        if degrees != 0 { cg = ImageTransform.rotate(cg, degreesCW: degrees) }
+        return QuickCullImage.fromCGImage(cg)
+    }
+
     private static func decode(url: URL, maxPixel: CGFloat, userRotation: Int = 0) -> (image: NSImage, kind: DecodeKind)? {
         guard let decoded = decodeOriented(url: url, maxPixel: maxPixel) else { return nil }
         guard userRotation != 0 else { return decoded }
@@ -582,6 +596,13 @@ final class ThumbnailLoader {
         // cheap JPEG decode instead of a RAW develop.
         if maxPixel > 1024, url.pathExtension.lowercased() == "cr3",
            let image = CR3PreviewExtractor.decodePreview(url: url, maxPixel: maxPixel) {
+            return (image, .embedded)
+        }
+        // Canon CR3 grid thumbnails: the same 1620×1080 PRVW JPEG ImageIO
+        // would pick, read with two exact reads instead of ~55 small ones.
+        // On a memory card every read is a card command, so this is most
+        // of the gap between a card and an SSD.
+        if maxPixel <= 1024, CR3FastRead.isCR3(url), let image = decodeCR3Preview(url: url, maxPixel: maxPixel) {
             return (image, .embedded)
         }
 

@@ -33,7 +33,7 @@ public enum WorkLane: Int, Comparable, Equatable, CaseIterable {
 }
 
 /// How many reads a drive can take at once.
-/// A memory card is the only slow device. An external SSD is not a card.
+/// A memory card is the slowest device. An external SSD is not a card.
 public enum VolumePace: Equatable {
     case card
     case external
@@ -71,10 +71,16 @@ public enum DrivePacing {
         return .external
     }
 
+    /// Cards get 6. An SD bus runs one command at a time, so extra reads
+    /// do not race each other for bandwidth; they keep the card busy while
+    /// the photos already read are decoding on the CPU. With 2, the card sat
+    /// idle during every decode. A CFexpress card (NVMe behind a reader)
+    /// takes far more than 2 at once. 6 still keeps a visible thumbnail at
+    /// most five short reads behind the queue.
     public static func limits(cores: Int) -> Limits {
         let n = max(1, cores)
         return Limits(
-            card: 2,
+            card: min(6, max(4, n - 2)),
             external: max(4, n - 2),
             internalDisk: max(4, n - 1),
             global: max(1, n - 1),
@@ -189,6 +195,9 @@ public final class WorkScheduler {
     private var runningOnVolume: [String: Int] = [:]
     private var runningCount = 0
     private var metadataRunning = 0
+    /// Capture-date reads running per volume. They may take at most half of
+    /// a volume's slots, so dates never hold back that volume's thumbnails.
+    private var metadataOnVolume: [String: Int] = [:]
     private var visibleQueued = 0
     private var visibleRunning = 0
     private var foregroundQueued = 0
@@ -198,7 +207,7 @@ public final class WorkScheduler {
     private var cancelledIDs: Set<Int> = []
     private let yield = YieldFlag()
 
-    public init(cardLimit: Int = 2, externalLimit: Int = 6, internalLimit: Int = 6,
+    public init(cardLimit: Int = 6, externalLimit: Int = 6, internalLimit: Int = 6,
                 globalLimit: Int = 8, metadataLimit: Int = 4, timeout: TimeInterval = 20) {
         self.cardLimit = cardLimit
         self.externalLimit = externalLimit
@@ -362,13 +371,18 @@ public final class WorkScheduler {
             let volumeCount = queuedOnVolume[lane]?.count ?? 0
             while let current = slot {
                 let limit = limit(for: current.job.pace)
-                if (runningOnVolume[current.job.volume] ?? 0) < limit {
+                let datesFull = lane == .metadata
+                    && (metadataOnVolume[current.job.volume] ?? 0) >= Self.metadataShare(limit)
+                if !datesFull, (runningOnVolume[current.job.volume] ?? 0) < limit {
                     detach(current)
                     current.job.state = .running
                     current.job.startedAt = now
                     runningCount += 1
                     runningOnVolume[current.job.volume, default: 0] += 1
-                    if lane == .metadata { metadataRunning += 1 }
+                    if lane == .metadata {
+                        metadataRunning += 1
+                        metadataOnVolume[current.job.volume, default: 0] += 1
+                    }
                     if lane == .visible { visibleRunning += 1 }
                     if lane != .background {
                         foregroundQueued -= 1
@@ -383,6 +397,11 @@ public final class WorkScheduler {
             }
         }
         return nil
+    }
+
+    /// Date readers one volume may run: half its slots, at least one.
+    public static func metadataShare(_ volumeLimit: Int) -> Int {
+        max(1, volumeLimit / 2)
     }
 
     private func limit(for pace: VolumePace) -> Int {
@@ -404,6 +423,7 @@ public final class WorkScheduler {
             runningOnVolume[volume] = max(0, (runningOnVolume[volume] ?? 1) - 1)
             if slot.job.lane == .metadata {
                 metadataRunning = max(0, metadataRunning - 1)
+                metadataOnVolume[volume] = max(0, (metadataOnVolume[volume] ?? 1) - 1)
             }
             if slot.job.lane == .visible {
                 visibleRunning = max(0, visibleRunning - 1)

@@ -22,6 +22,7 @@ enum ImageTransform {
 
     /// The orientation flag from a file's metadata (cheap header read).
     static func containerOrientation(of url: URL) -> Int {
+        if CR3FastRead.isCR3(url), let fast = CR3FastRead.orientation(url) { return fast }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
             return 1

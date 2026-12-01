@@ -82,6 +82,31 @@ final class WorkSchedulerTests: XCTestCase {
         XCTAssertGreaterThan(thumbs, 0)
     }
 
+    func testCaptureDatesTakeAtMostHalfOfACard() {
+        // With 2 card slots and 4 date readers, dates used to fill the card
+        // and every thumbnail past the first screens waited for them.
+        let scheduler = WorkScheduler(cardLimit: 6, externalLimit: 12, internalLimit: 12,
+                                      globalLimit: 13, metadataLimit: 4)
+        for index in 0..<10 {
+            scheduler.enqueue(
+                group: "exif", name: "date \(index)", lane: .metadata, volume: "/Volumes/EOS_DIGITAL",
+                pace: .card, generation: 1, now: TimeInterval(index))
+        }
+        for index in 0..<10 {
+            scheduler.enqueue(
+                group: "thumb", name: "thumb \(index)", lane: .prefetch, volume: "/Volumes/EOS_DIGITAL",
+                pace: .card, generation: 1, now: TimeInterval(20 + index))
+        }
+        var dates = 0
+        var thumbs = 0
+        while let job = scheduler.promoteNext(now: 40) {
+            if job.lane == .metadata { dates += 1 } else { thumbs += 1 }
+        }
+        XCTAssertEqual(dates, 3)
+        XCTAssertEqual(thumbs, 3)
+        XCTAssertEqual(WorkScheduler.metadataShare(2), 1)
+    }
+
     func testVisibleThumbBeatsNeighborPreviewWhichBeatsFaces() {
         let scheduler = WorkScheduler(cardLimit: 2, externalLimit: 4, internalLimit: 4, globalLimit: 8)
         let face = scheduler.enqueue(
