@@ -16,24 +16,33 @@ final class ThumbWatch {
     }
 }
 
-/// One line per folder open: listing size, time to the grid, time to the
-/// first screen of thumbnails, where those pixels came from, and time to
-/// the last capture date. The debug window shows the latest one.
+/// One line per folder open: the drive pace, listing size, time to the grid,
+/// time to the first screen of thumbnails, time until every thumbnail in the
+/// folder is in, where those pixels came from, and time to the last capture
+/// date. The debug window shows the latest one.
 final class FolderMetrics {
     static let shared = FolderMetrics()
     private(set) var summary = "No folder opened yet."
+    private var openedAt: Date?
+    private var pace = ""
     private var files = 0
     private var gridMS: Double?
     private var screenMS: Double?
+    private var thumbsMS: Double?
+    private var thumbsCount = 0
     private var datesMS: Double?
     private var cache = 0
     private var embedded = 0
     private var full = 0
 
-    func noteGrid(files: Int, gridMS: Double) {
+    func noteGrid(files: Int, gridMS: Double, pace: String = "") {
+        openedAt = Date().addingTimeInterval(-gridMS / 1000)
+        self.pace = pace
         self.files = files
         self.gridMS = gridMS
         screenMS = nil
+        thumbsMS = nil
+        thumbsCount = 0
         datesMS = nil
         cache = 0
         embedded = 0
@@ -49,6 +58,17 @@ final class FolderMetrics {
         publish("first screen")
     }
 
+    /// Every thumbnail in the open folder is decoded or read from cache.
+    func noteThumbsDone(count: Int, cache: Int, embedded: Int, full: Int) {
+        guard thumbsMS == nil, let openedAt else { return }
+        thumbsMS = Date().timeIntervalSince(openedAt) * 1000
+        thumbsCount = count
+        self.cache = cache
+        self.embedded = embedded
+        self.full = full
+        publish("all thumbs")
+    }
+
     func noteDates(files: Int, ms: Double, cache: Int, embedded: Int, full: Int) {
         self.files = files
         datesMS = ms
@@ -59,9 +79,11 @@ final class FolderMetrics {
     }
 
     private func publish(_ when: String) {
-        var parts: [String] = ["\(files) files"]
+        var parts: [String] = pace.isEmpty ? [] : [pace]
+        parts.append("\(files) files")
         if let gridMS { parts.append(String(format: "grid %.0f ms", gridMS)) }
         if let screenMS { parts.append(String(format: "first screen %.0f ms", screenMS)) }
+        if let thumbsMS { parts.append(String(format: "all %d thumbs %.0f ms", thumbsCount, thumbsMS)) }
         parts.append("cache \(cache)")
         parts.append("embedded \(embedded)")
         parts.append("full \(full)")

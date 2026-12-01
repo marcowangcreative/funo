@@ -1609,7 +1609,15 @@ final class PhotoGridViewController: NSViewController,
         guard !gridLogged, let started = scanStartedAt else { return }
         gridLogged = true
         let ms = Date().timeIntervalSince(started) * 1000
-        FolderMetrics.shared.noteGrid(files: allAssets.count, gridMS: ms)
+        let pace = allAssets.first.map { WorkRunner.shared.classify($0.url).pace }
+        let label: String
+        switch pace {
+        case .card?: label = "card"
+        case .external?: label = "external"
+        case .internalDisk?: label = "internal"
+        case nil: label = ""
+        }
+        FolderMetrics.shared.noteGrid(files: allAssets.count, gridMS: ms, pace: label)
     }
 
     private func logFirstScreen() {

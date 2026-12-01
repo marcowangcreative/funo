@@ -50,6 +50,11 @@ final class ThumbnailLoader {
     /// Thumbnail keys the open filmstrip is showing. While this is set, grid
     /// focus must not demote those decodes or keep its own cells in front.
     private var filmstripVisibleKeys = Set<String>()
+    /// Thumbnails of the open folder still missing, for the "all thumbs"
+    /// timing in funo.log and Option-Command-J. Main thread only.
+    private var fillKeys = Set<String>()
+    private var fillFolder = ""
+    private var fillTotal = 0
     private let presenceLock = NSLock()
     private var presence: [String: ThumbPresence] = [:]
 
@@ -304,6 +309,8 @@ final class ThumbnailLoader {
             let rotation = RatingsStore.shared.rotation(for: url.path)
             return (url, "\(url.path)#\(Int(maxPixel))#\(rotation)", rotation)
         }
+        let folderID = (urls.first?.deletingLastPathComponent().path ?? "") + "#\(urls.count)"
+        armFill(planned.map(\.1), folderID: folderID, maxPixel: maxPixel)
         cacheQueue.async { [weak self] in
             guard let self else { return }
             self.resolveCached(Array(planned.prefix(capped)), token: token, maxPixel: maxPixel, lane: .lookahead)
@@ -315,6 +322,30 @@ final class ThumbnailLoader {
                 index = end
             }
         }
+    }
+
+    /// Armed once per folder listing. A re-sort or filter of the same
+    /// folder keeps the clock running.
+    private func armFill(_ keys: [String], folderID: String, maxPixel: CGFloat) {
+        assert(Thread.isMainThread)
+        guard maxPixel == Self.thumbnailPixelSize, folderID != fillFolder, !keys.isEmpty else { return }
+        fillFolder = folderID
+        fillTotal = keys.count
+        fillKeys = Set(keys.filter { thumbCache.object(forKey: $0 as NSString) == nil })
+        // After the grid has logged, so the clock belongs to this folder.
+        DispatchQueue.main.async { [weak self] in self?.finishFillIfDone() }
+    }
+
+    private func noteFilled(_ key: String) {
+        guard !fillKeys.isEmpty, fillKeys.remove(key) != nil else { return }
+        finishFillIfDone()
+    }
+
+    private func finishFillIfDone() {
+        guard fillKeys.isEmpty, fillTotal > 0 else { return }
+        let s = stats()
+        FolderMetrics.shared.noteThumbsDone(count: fillTotal, cache: s.cache, embedded: s.embedded, full: s.full)
+        fillTotal = 0
     }
 
     private func resolveCached(_ rows: [(URL, String, Int)], token: Int, maxPixel: CGFloat, lane: WorkLane) {
@@ -349,6 +380,7 @@ final class ThumbnailLoader {
                 self.recordCacheHit(key)
                 let cost = Int(image.size.width * image.size.height * 4)
                 self.cache(for: maxPixel).setObject(image, forKey: key as NSString, cost: cost)
+                self.noteFilled(key)
                 if let callbacks = self.waiters.removeValue(forKey: key) {
                     self.pending[key] = nil
                     callbacks.forEach { $0(image) }
@@ -509,8 +541,10 @@ final class ThumbnailLoader {
                 let cost = Int(image.size.width * image.size.height * 4)
                 self.cache(for: maxPixel).setObject(image, forKey: key as NSString, cost: cost)
                 self.setPresence(nil, for: key)
+                self.noteFilled(key)
             } else if let failure {
                 self.setPresence(.failed, for: key)
+                self.noteFilled(key) // a broken file must not hold the fill timing open
                 FunoLog.write("funo thumb failed \(url.path) \(failure)")
             }
             let callbacks = self.waiters.removeValue(forKey: key) ?? []

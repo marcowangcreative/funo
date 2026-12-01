@@ -832,6 +832,10 @@ final class PreviewOverlayView: NSView {
         // photo while the filmstrip moves on.
         let previewShown = ThumbnailLoader.shared.cachedImage(for: url, maxPixel: ThumbnailLoader.previewPixelSize)
             .map { display($0) } ?? false
+        let shownAt = Date()
+        if previewShown {
+            FunoLog.write("funo preview: \(asset.filename) 0 ms (cached)")
+        }
         if !previewShown {
             if let thumb = ThumbnailLoader.shared.cachedImage(for: url, maxPixel: ThumbnailLoader.thumbnailPixelSize) {
                 _ = display(thumb)
@@ -844,7 +848,8 @@ final class PreviewOverlayView: NSView {
                 ThumbnailLoader.shared.request(url, maxPixel: ThumbnailLoader.previewPixelSize) { [weak self] image in
                     guard let self, self.showGeneration == gen, self.atFit, !self.fullResLoaded else { return }
                     if let image, self.display(image) {
-                        // shown
+                        FunoLog.write(String(format: "funo preview: %@ %.0f ms (decoded)", asset.filename,
+                                             Date().timeIntervalSince(shownAt) * 1000))
                     } else if attempt < 3 {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                             guard let self, self.showGeneration == gen, self.atFit, !self.fullResLoaded else { return }
