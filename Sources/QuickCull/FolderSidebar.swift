@@ -79,7 +79,7 @@ final class FolderNode {
         isSectionHeader ? "header:\(displayName)" : stableID
     }
 
-    var standardizedPath: String { url.standardizedFileURL.path }
+    var standardizedPath: String { url.funoStandardPath }
 
     /// Point this row and its already-loaded descendants at a renamed folder
     /// without replacing the objects the outline view has expanded.
@@ -139,17 +139,22 @@ final class FolderNode {
             dirs.append(FolderNode(url: child, tags: tags))
         }
         dirs.sort { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+        // Every folder the sidebar can show is searchable at once, without
+        // waiting for the volume walk to reach it.
+        VolumeIndexService.shared.noteFolders(
+            parent: url.funoStandardPath,
+            folders: dirs.map { (name: $0.url.lastPathComponent, modified: 0) })
         return dirs
     }
 
     static func readTagsOffMain(_ urls: [URL], done: @escaping ([(String, FinderFolderTags)]) -> Void) {
         let baseline = urls.map { url -> (URL, Int) in
-            let path = url.standardizedFileURL.path
+            let path = url.funoStandardPath
             return (url, FinderTagCache.shared.revision(for: path))
         }
         prefetchQueue.async {
             let snaps = baseline.map { url, revision -> (String, Int, FinderFolderTags) in
-                (url.standardizedFileURL.path, revision, readTags(of: url))
+                (url.funoStandardPath, revision, readTags(of: url))
             }
             DispatchQueue.main.async {
                 let accepted = snaps.compactMap { path, revision, tags -> (String, FinderFolderTags)? in
@@ -219,9 +224,9 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
     private let scrollView = GraphiteScrollView()
     /// Same header objects for the life of the sidebar. New objects would
     /// collapse every group on the next reload.
-    private let favoritesHeader = FolderNode(url: URL(fileURLWithPath: "/"), displayName: "FAVORITES", isSectionHeader: true)
-    private let placesHeader = FolderNode(url: URL(fileURLWithPath: "/"), displayName: "PLACES", isSectionHeader: true)
-    private let drivesHeader = FolderNode(url: URL(fileURLWithPath: "/Volumes"), displayName: "DRIVES", isSectionHeader: true)
+    private let favoritesHeader = FolderNode(url: URL(fileURLWithPath: "/", isDirectory: true), displayName: "FAVORITES", isSectionHeader: true)
+    private let placesHeader = FolderNode(url: URL(fileURLWithPath: "/", isDirectory: true), displayName: "PLACES", isSectionHeader: true)
+    private let drivesHeader = FolderNode(url: URL(fileURLWithPath: "/Volumes", isDirectory: true), displayName: "DRIVES", isSectionHeader: true)
     /// False until the first reloadData. Later updates are incremental.
     private var treeReady = false
     /// Structural updates can move the selection. That must not be treated
@@ -260,6 +265,8 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
                               name: NSWorkspace.didMountNotification, object: nil)
         workspace.addObserver(self, selector: #selector(volumesChanged(_:)),
                               name: NSWorkspace.didUnmountNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(rootProbeDidUpdate(_:)),
+                                               name: .funoRootProbeDidUpdate, object: nil)
 
         // Folders born in Finder: the tree can't see them until re-read. The
         // natural moment is coming BACK to f/uno (make folder in Finder,
@@ -343,11 +350,14 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
             var fresh: [String: [FolderNode]] = [:]
             var ownTags: [String: FinderFolderTags] = [:]
             for path in expandedPaths {
-                fresh[path] = FolderNode.readChildren(of: URL(fileURLWithPath: path))
+                fresh[path] = FolderNode.readChildren(of: URL(fileURLWithPath: path, isDirectory: true))
             }
             for path in tagPaths {
-                ownTags[path] = FolderNode.readTags(of: URL(fileURLWithPath: path))
+                ownTags[path] = FolderNode.readTags(of: URL(fileURLWithPath: path, isDirectory: true))
             }
+            // The root rows (favorites, places, drives) are rebuilt on the main
+            // thread below. Ask the disks here so that rebuild answers from memory.
+            RootProbeCache.shared.refreshAll()
             DispatchQueue.main.async {
                 guard let self else { return }
                 // Roots first (a card mounting), then each open branch.
@@ -449,7 +459,7 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
     }
 
     private func refreshRootTags() {
-        let urls = topLevelFolderPaths().map { URL(fileURLWithPath: $0) }
+        let urls = topLevelFolderPaths().map { URL(fileURLWithPath: $0, isDirectory: true) }
         guard !urls.isEmpty else { return }
         FolderNode.readTagsOffMain(urls) { [weak self] snaps in
             guard let self else { return }
@@ -514,10 +524,10 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
     private func syncFavorites() {
         let fm = FileManager.default
         let current = placesGroupChildren[ObjectIdentifier(favoritesHeader)] ?? []
-        let desired = favoritePaths.filter { fm.fileExists(atPath: $0) }.map { path -> FolderNode in
-            let standard = URL(fileURLWithPath: path).standardizedFileURL.path
+        let desired = favoritePaths.filter { RootProbeCache.shared.exists($0) }.map { path -> FolderNode in
+            let standard = PathNorm.normalize(path)
             return current.first { $0.standardizedPath == standard }
-                ?? FolderNode(url: URL(fileURLWithPath: path),
+                ?? FolderNode(url: URL(fileURLWithPath: path, isDirectory: true),
                               tags: FinderTagCache.shared.tags(for: standard) ?? .empty)
         }
         applyDiff(parent: favoritesHeader, desired: desired, current: current) {
@@ -532,13 +542,13 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
         var desired: [FolderNode] = []
         for (name, sub) in [("Pictures", "Pictures"), ("Desktop", "Desktop"), ("Downloads", "Downloads")] {
             let url = home.appendingPathComponent(sub, isDirectory: true)
-            guard fm.fileExists(atPath: url.path) else { continue }
-            let standard = url.standardizedFileURL.path
+            guard RootProbeCache.shared.exists(url.path) else { continue }
+            let standard = url.funoStandardPath
             desired.append(current.first { $0.standardizedPath == standard }
                            ?? FolderNode(url: url, displayName: name,
                                          tags: FinderTagCache.shared.tags(for: standard) ?? .empty))
         }
-        let homePath = home.standardizedFileURL.path
+        let homePath = home.funoStandardPath
         desired.append(current.first { $0.standardizedPath == homePath }
                        ?? FolderNode(url: home, displayName: "Home",
                                      tags: FinderTagCache.shared.tags(for: homePath) ?? .empty))
@@ -554,15 +564,16 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
         if let volumes = fm.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeNameKey, .volumeIsRemovableKey],
                                               options: [.skipHiddenVolumes]) {
             for vol in volumes {
-                let values = try? vol.resourceValues(forKeys: [.volumeNameKey, .volumeIsRemovableKey])
-                let standard = vol.standardizedFileURL.path
-                if let existing = current.first(where: { $0.standardizedPath == standard }) {
-                    existing.displayName = values?.volumeName ?? vol.lastPathComponent
+                let values = RootProbeCache.shared.volume(vol)
+                let standard = vol.funoStandardPath
+                if let existing = current.first(where: { $0.standardizedPath == standard }),
+                   existing.isRemovableMedia == values.removable {
+                    existing.displayName = values.name ?? vol.lastPathComponent
                     desired.append(existing)
                 } else {
                     let node = FolderNode(url: vol,
-                                          displayName: values?.volumeName ?? vol.lastPathComponent,
-                                          isRemovableMedia: values?.volumeIsRemovable ?? false,
+                                          displayName: values.name ?? vol.lastPathComponent,
+                                          isRemovableMedia: values.removable,
                                           tags: FinderTagCache.shared.tags(for: standard) ?? .empty)
                     // Drive rows sit under the header. Warm them so the first
                     // expand doesn't read the directory on the main thread
@@ -808,12 +819,12 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
     /// tree, and reveal() would walk right past them. Invalidate every
     /// loaded node that is an ancestor of `url`; the reveal re-reads.
     func refreshBranchContaining(_ url: URL) {
-        let parentPath = url.deletingLastPathComponent().standardizedFileURL.path
+        let parentPath = url.deletingLastPathComponent().funoStandardPath
         if let parent = findNode(path: parentPath) {
             refreshBranch(parent)
             return
         }
-        if let node = findNode(path: url.standardizedFileURL.path) {
+        if let node = findNode(path: url.funoStandardPath) {
             refreshBranch(node)
         }
     }
@@ -869,8 +880,8 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
 
     /// The row whose parent is the folder on disk, not a Favorites/Places alias.
     private func treeNode(matching url: URL) -> FolderNode? {
-        let path = url.standardizedFileURL.path
-        let parentPath = url.deletingLastPathComponent().standardizedFileURL.path
+        let path = url.funoStandardPath
+        let parentPath = url.deletingLastPathComponent().funoStandardPath
         var found: FolderNode?
         forEachLoadedNode { node in
             guard node.standardizedPath == path, !node.isSectionHeader else { return }
@@ -931,7 +942,7 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
         guard destParent.standardizedPath != oldPath else { return }
         let destURL = FileOps.uniqueDestination(for: oldName, in: destParent.url)
         let newName = destURL.lastPathComponent
-        let newPath = destURL.standardizedFileURL.path
+        let newPath = destURL.funoStandardPath
         let cross = VolumeNameQuery.volumeRoot(of: oldPath) != VolumeNameQuery.volumeRoot(of: newPath)
         VolumeIndexService.shared.beginSelfMove(from: oldPath, to: newPath)
         bookmark.movePending = true
@@ -989,7 +1000,7 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
         guard let fromIndex = sourceList.firstIndex(where: { $0 === tree }) else { return }
         let destURL = FileOps.uniqueDestination(for: oldName, in: destParent.url)
         let newName = destURL.lastPathComponent
-        let newPath = destURL.standardizedFileURL.path
+        let newPath = destURL.funoStandardPath
         let cross = VolumeNameQuery.volumeRoot(of: oldPath) != VolumeNameQuery.volumeRoot(of: newPath)
         let aliases = nodes(withPath: oldPath).filter { $0 !== tree }
         let wasExpanded = outlineView.isItemExpanded(tree)
@@ -1091,7 +1102,7 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
                                     aliases: [FolderNode], error: Error) {
         let newPath = tree.standardizedPath
         guard let fromIndex = childList(of: destParent).firstIndex(where: { $0 === tree }) else {
-            VolumeIndexService.shared.endSelfMove(from: oldURL.standardizedFileURL.path)
+            VolumeIndexService.shared.endSelfMove(from: oldURL.funoStandardPath)
             return
         }
         tree.movePending = false
@@ -1112,7 +1123,7 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
             alias.retarget(to: oldURL, name: oldName)
             outlineView.reloadItem(alias, reloadChildren: false)
         }
-        VolumeIndexService.shared.endSelfMove(from: oldURL.standardizedFileURL.path)
+        VolumeIndexService.shared.endSelfMove(from: oldURL.funoStandardPath)
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Couldn't move “\(oldName)”."
@@ -1177,7 +1188,7 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
                     leftovers.append(url)
                 } else if let tree = treeNode(matching: url) {
                     relocateFolder(tree, into: node)
-                } else if let bookmark = nodes(withPath: url.standardizedFileURL.path).first,
+                } else if let bookmark = nodes(withPath: url.funoStandardPath).first,
                           parentNode(of: bookmark)?.isSectionHeader == true {
                     relocateBookmark(bookmark, into: node)
                 } else {
@@ -1244,7 +1255,7 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
                         var affected = Set(result.records.map { $0.from.deletingLastPathComponent().path })
                         affected.insert(destination.path)
                         for p in affected {
-                            self.refreshBranchContaining(URL(fileURLWithPath: p))
+                            self.refreshBranchContaining(URL(fileURLWithPath: p, isDirectory: true))
                         }
                         if !copying, let landed = landedFolder {
                             self.reveal(landed)
@@ -1410,6 +1421,22 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
         guard treeReady else { return }
         let scroll = scrollView.contentView.bounds.origin
         let selected = selectedFolderPath()
+        // A new mount's volumeName / volumeIsRemovable is a stat of the
+        // drive itself. Ask off the main thread, then paint. The drive
+        // still appears immediately from a placeholder if the probe lags.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            RootProbeCache.shared.refreshMountedVolumes()
+            DispatchQueue.main.async { self?.applyDriveRows(scroll: scroll, selectedPath: selected) }
+        }
+        applyDriveRows(scroll: scroll, selectedPath: selected)
+    }
+
+    @objc private func rootProbeDidUpdate(_ notification: Notification) {
+        guard treeReady else { return }
+        applyDriveRows(scroll: scrollView.contentView.bounds.origin, selectedPath: selectedFolderPath())
+    }
+
+    private func applyDriveRows(scroll: NSPoint, selectedPath: String?) {
         let hadDrives = roots.contains(where: { $0 === drivesHeader })
         syncDrives()
         var desired = roots.filter { $0 !== drivesHeader }
@@ -1420,7 +1447,7 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
         if !hadDrives, roots.contains(where: { $0 === drivesHeader }) {
             outlineView.expandItem(drivesHeader)
         }
-        restoreTreePosition(scroll: scroll, selectedPath: selected)
+        restoreTreePosition(scroll: scroll, selectedPath: selectedPath)
     }
 
     @objc private func openInNewTab(_ sender: Any?) {
@@ -1779,4 +1806,113 @@ private final class GraphiteRowView: NSTableRowView {
         NSColor(calibratedWhite: 1, alpha: 0.09).setFill()
         path.fill()
     }
+}
+
+
+/// Whether a favorite still exists, and what a drive is called. Each is a
+/// round trip to the drive's filesystem, which can take tens of seconds
+/// while the drive is busy, so the main thread only ever reads the last
+/// answer. `refreshAll` runs off the main thread on every sidebar refresh.
+final class RootProbeCache {
+    static let shared = RootProbeCache()
+    private let lock = NSLock()
+    private var existence: [String: Bool] = [:]
+    private var volumes: [String: (name: String?, removable: Bool)] = [:]
+
+    func exists(_ path: String) -> Bool {
+        lock.lock()
+        let known = existence[path]
+        lock.unlock()
+        if let known { return known }
+        // First sight only (launch, a newly added favorite).
+        let found = FileManager.default.fileExists(atPath: path)
+        lock.lock(); existence[path] = found; lock.unlock()
+        return found
+    }
+
+    private let probeQueue = DispatchQueue(label: "funo.root-probe", qos: .utility)
+
+    /// Never stats on the caller. A new mount gets a placeholder (the path's
+    /// last component, not removable) until `refreshMountedVolumes` or a
+    /// background probe fills in the real name and removable flag.
+    func volume(_ url: URL) -> (name: String?, removable: Bool) {
+        let key = url.funoStandardPath
+        lock.lock()
+        if let known = volumes[key] {
+            lock.unlock()
+            return known
+        }
+        let placeholder = (Optional(url.lastPathComponent), false)
+        volumes[key] = placeholder
+        lock.unlock()
+        scheduleProbe(url)
+        return placeholder
+    }
+
+    func refreshAll() {
+        lock.lock()
+        let paths = Array(existence.keys)
+        let volumePaths = Array(volumes.keys)
+        lock.unlock()
+        var nextExistence: [String: Bool] = [:]
+        for path in paths { nextExistence[path] = FileManager.default.fileExists(atPath: path) }
+        var nextVolumes: [String: (name: String?, removable: Bool)] = [:]
+        for path in volumePaths { nextVolumes[path] = Self.probe(URL(fileURLWithPath: path, isDirectory: true)) }
+        lock.lock()
+        for (k, v) in nextExistence { existence[k] = v }
+        for (k, v) in nextVolumes { volumes[k] = v }
+        lock.unlock()
+    }
+
+    /// List every mounted volume and read its attributes. Call off the main
+    /// thread, typically from a mount notification, so the first sight of a
+    /// new drive never stats on the UI thread.
+    func refreshMountedVolumes() {
+        let keys: Set<URLResourceKey> = [.volumeNameKey, .volumeIsRemovableKey]
+        let urls = FileManager.default.mountedVolumeURLs(
+            includingResourceValuesForKeys: Array(keys),
+            options: [.skipHiddenVolumes]
+        ) ?? []
+        var next: [String: (name: String?, removable: Bool)] = [:]
+        for url in urls {
+            next[url.funoStandardPath] = Self.probe(url)
+        }
+        lock.lock()
+        var changed = false
+        for (k, v) in next {
+            if volumes[k]?.name != v.name || volumes[k]?.removable != v.removable { changed = true }
+            volumes[k] = v
+        }
+        lock.unlock()
+        if changed {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .funoRootProbeDidUpdate, object: nil)
+            }
+        }
+    }
+
+    private func scheduleProbe(_ url: URL) {
+        probeQueue.async {
+            let found = Self.probe(url)
+            let key = url.funoStandardPath
+            self.lock.lock()
+            let previous = self.volumes[key]
+            self.volumes[key] = found
+            self.lock.unlock()
+            if previous?.name != found.name || previous?.removable != found.removable {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .funoRootProbeDidUpdate, object: nil)
+                }
+            }
+        }
+    }
+
+    private static func probe(_ url: URL) -> (name: String?, removable: Bool) {
+        let values = try? url.resourceValues(forKeys: [.volumeNameKey, .volumeIsRemovableKey])
+        return (values?.volumeName, values?.volumeIsRemovable ?? false)
+    }
+}
+
+extension Notification.Name {
+    static let funoRootProbeDidUpdate = Notification.Name("funoRootProbeDidUpdate")
 }

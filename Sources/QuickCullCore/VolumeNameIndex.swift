@@ -60,8 +60,10 @@ public struct VolumeNameEntry: Equatable {
     public var modified: TimeInterval
     public var volumeName: String
     public var volumeRoot: String
-    public var foldedName: String
-    public var foldedPath: String
+    /// Computed, not stored: a million entries would otherwise keep two
+    /// extra strings each.
+    public var foldedName: String { FolderSearchIndex.fold(name) }
+    public var foldedPath: String { FolderSearchIndex.fold(path) }
 
     public init(path: String, name: String? = nil, isFolder: Bool, depth: Int,
                 modified: TimeInterval, volumeName: String, volumeRoot: String) {
@@ -72,8 +74,6 @@ public struct VolumeNameEntry: Equatable {
         self.modified = modified
         self.volumeName = volumeName
         self.volumeRoot = volumeRoot
-        self.foldedName = FolderSearchIndex.fold(self.name)
-        self.foldedPath = FolderSearchIndex.fold(path)
     }
 }
 

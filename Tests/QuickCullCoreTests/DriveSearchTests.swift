@@ -7,7 +7,7 @@ final class DriveSearchTests: XCTestCase {
         DriveSearchMerge.Item(path: path, name: (path as NSString).lastPathComponent, isFolder: folder)
     }
 
-    func testCurrentFolderRanksBeforeDriveHits() {
+    func testFoldersRankBeforeCurrentFolderPhotosAndDriveFiles() {
         let rows = DriveSearchMerge.rows(
             currentHits: [("id-here", "Ceremony.CR3")],
             currentIDs: ["/Jobs/Day/Ceremony.CR3"],
@@ -21,17 +21,43 @@ final class DriveSearchTests: XCTestCase {
             home: "/Users/ada"
         )
         XCTAssertEqual(rows.map(\.kind), [
+            .folder,
+            .folder,
             .currentFile(id: "id-here"),
-            .folder,
-            .folder,
             .driveFile
         ])
         XCTAssertEqual(rows.map(\.name), [
-            "Ceremony.CR3",
             "Ceremony",
             "Ceremony Selects",
+            "Ceremony.CR3",
             "Ceremony.CR3"
         ])
+    }
+
+    func testFrameNumberKeepsOpenFolderPhotosOnTop() {
+        let rows = DriveSearchMerge.rows(
+            currentHits: [("/Jobs/Day/IMG_4021.CR3", "IMG_4021.CR3")],
+            currentIDs: [],
+            currentFolderPath: "/Jobs/Day",
+            recents: [],
+            spotlight: [item("/Archive/4021 Selects", folder: true)],
+            query: "4021",
+            home: "/Users/ada"
+        )
+        XCTAssertEqual(rows.first?.kind, .currentFile(id: "/Jobs/Day/IMG_4021.CR3"))
+        XCTAssertEqual(rows.map(\.name), ["IMG_4021.CR3", "4021 Selects"])
+    }
+
+    func testMergeNeverTouchesTheDisk() {
+        // A path under a mount that does not exist: URL(fileURLWithPath:) would
+        // stat it. The merge must answer from strings alone.
+        let rows = DriveSearchMerge.rows(
+            currentHits: [], currentIDs: [], currentFolderPath: "/Volumes/NoSuchDrive/Job",
+            recents: [], spotlight: [
+                item("/Volumes/NoSuchDrive/Job/../Ashley", folder: true)
+            ],
+            query: "ashley", home: "/Users/ada")
+        XCTAssertEqual(rows.map(\.name), ["Ashley"])
     }
 
     func testInFolderSpotlightFileIsNotRepeated() {

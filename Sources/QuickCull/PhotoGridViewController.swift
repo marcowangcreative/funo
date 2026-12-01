@@ -1053,7 +1053,7 @@ final class PhotoGridViewController: NSViewController,
 
     /// The open folder, or a folder inside it, was moved. Rescan the new path.
     func relocateOpenFolder(from: String, to: String) {
-        guard let current = currentFolder?.standardizedFileURL.path,
+        guard let current = currentFolder?.funoStandardPath,
               let rewritten = SidebarRelocation.rekey(path: current, from: from, to: to) else { return }
         loadFolder(URL(fileURLWithPath: rewritten, isDirectory: true))
     }
@@ -1064,7 +1064,7 @@ final class PhotoGridViewController: NSViewController,
         // the same folder (watcher, undo, rename) never pollute the stack.
         if !navigatingHistory,
            let current = currentFolder,
-           current.standardizedFileURL.path != url.standardizedFileURL.path {
+           current.funoStandardPath != url.funoStandardPath {
             backStack.append(current)
             forwardStack.removeAll()
         }
@@ -1078,7 +1078,7 @@ final class PhotoGridViewController: NSViewController,
         lastSelfLoadAt = Date()
         // Blank before the listing returns. Otherwise the cells keep showing
         // the previous folder for the whole scan, which is the flash.
-        let ticket = folderLoad.begin(to: url.standardizedFileURL.path)
+        let ticket = folderLoad.begin(to: url.funoStandardPath)
         let generation = ticket.generation
         let sameFolder = !ticket.blank
         let previousTimes = sameFolder ? captureTimes : [:]
@@ -1958,7 +1958,7 @@ final class PhotoGridViewController: NSViewController,
                     self.flashUndoable("\(isCut ? "Moved" : "Copied") \(result.primaries) photo\(result.primaries == 1 ? "" : "s") into \(folder.lastPathComponent)\(skippedNote)\(cardNote)")
                     if isCut {
                         self.removeAssets(ids: Set(result.records.map { $0.from.path }))
-                    } else if folder.standardizedFileURL.path == self.currentFolder?.standardizedFileURL.path {
+                    } else if folder.funoStandardPath == self.currentFolder?.funoStandardPath {
                         self.reloadCurrentFolderPreservingSelection()
                     }
                 }
@@ -2181,7 +2181,7 @@ final class PhotoGridViewController: NSViewController,
     /// running, the selection waits for that scan so we don't match the
     /// previous folder's list.
     func armSearchSelection(_ file: URL) {
-        pendingSelectionID = file.standardizedFileURL.path
+        pendingSelectionID = file.funoStandardPath
         pendingSelectionStem = FolderSearchIndex.fold(file.deletingPathExtension().lastPathComponent)
         if !folderScanInFlight {
             takePendingSelection()
@@ -2189,9 +2189,9 @@ final class PhotoGridViewController: NSViewController,
     }
 
     private func displayedIndex(forID id: String, stem: String?) -> Int? {
-        let wanted = URL(fileURLWithPath: id).standardizedFileURL.path
+        let wanted = PathNorm.normalize(id)
         if let exact = displayedAssets.firstIndex(where: {
-            $0.id == id || $0.url.standardizedFileURL.path == wanted
+            $0.id == id || $0.url.funoStandardPath == wanted
         }) {
             return exact
         }
@@ -2202,9 +2202,9 @@ final class PhotoGridViewController: NSViewController,
     }
 
     private func assetID(forID id: String, stem: String?) -> String? {
-        let wanted = URL(fileURLWithPath: id).standardizedFileURL.path
+        let wanted = PathNorm.normalize(id)
         if let exact = allAssets.first(where: {
-            $0.id == id || $0.url.standardizedFileURL.path == wanted
+            $0.id == id || $0.url.funoStandardPath == wanted
         }) {
             return exact.id
         }

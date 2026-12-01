@@ -34,6 +34,13 @@ final class SearchPaletteView: NSView, NSTextFieldDelegate {
     private var searchGeneration = 0
     private var remoteItems: [DriveSearchMerge.Item] = []
     private var diskItems: [VolumeNameEntry] = []
+    /// History that is known to still exist. Checked once per open, off the
+    /// main thread; until then the saved list is used as is.
+    private var recentPathsCache = SearchPaletteView.recentPaths()
+    private let searchQueue = DispatchQueue(label: "funo.search", qos: .userInitiated)
+    private var searchToken = SearchCancel()
+    /// When the keystroke that started the running query arrived.
+    private var keystrokeAt: DispatchTime?
     private var indexObserver: NSObjectProtocol?
     private var spotlightQuery: NSMetadataQuery?
     private var spotlightDebounce: Timer?
@@ -66,10 +73,9 @@ final class SearchPaletteView: NSView, NSTextFieldDelegate {
         if mru.count > 60 { mru.removeLast(mru.count - 60) }
         UserDefaults.standard.set(mru, forKey: mruKey)
     }
-    private static func recents() -> [URL] {
-        (UserDefaults.standard.stringArray(forKey: mruKey) ?? [])
-            .filter { FileManager.default.fileExists(atPath: $0) }
-            .map { URL(fileURLWithPath: $0) }
+    /// Saved folder history, read without touching any disk.
+    private static func recentPaths() -> [String] {
+        UserDefaults.standard.stringArray(forKey: mruKey) ?? []
     }
 
     // MARK: setup
@@ -145,7 +151,7 @@ final class SearchPaletteView: NSView, NSTextFieldDelegate {
             forName: VolumeIndexService.didUpdate, object: nil, queue: .main
         ) { [weak self] _ in
             guard let self, !self.activeQuery.isEmpty else { return }
-            self.scheduleVolumeSearch(self.activeQuery)
+            self.runSearch(self.activeQuery)
         }
     }
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -163,6 +169,7 @@ final class SearchPaletteView: NSView, NSTextFieldDelegate {
         field.stringValue = ""
         refresh(query: "")
         window?.makeFirstResponder(field)
+        validateRecents()
     }
 
     func dismiss() {
@@ -180,6 +187,7 @@ final class SearchPaletteView: NSView, NSTextFieldDelegate {
     // MARK: field events
 
     func controlTextDidChange(_ obj: Notification) {
+        keystrokeAt = .now()
         refresh(query: field.stringValue.trimmingCharacters(in: .whitespaces))
     }
 
@@ -210,8 +218,10 @@ final class SearchPaletteView: NSView, NSTextFieldDelegate {
             diskItems = []
         }
         if query.isEmpty {
+            searchToken.cancel()
             results.removeAll()
-            for url in Self.recents().prefix(6) {
+            for path in recentPathsCache.prefix(6) {
+                let url = URL(fileURLWithPath: path, isDirectory: true)
                 results.append(.folder(url: url, detail: shortPath(url)))
             }
             emptyLabel.stringValue = ""
@@ -219,70 +229,121 @@ final class SearchPaletteView: NSView, NSTextFieldDelegate {
             stopSpotlight()
             return
         }
-        publish(query: query, spotlightPending: query.count >= 3)
-        scheduleVolumeSearch(query)
+        runSearch(query)
         scheduleSpotlight(query)
     }
 
-    /// Current-folder hits paint immediately. The volume index is queried off
-    /// the main thread and merged as soon as it returns; Spotlight fills in later.
-    private func publish(query: String, spotlightPending: Bool) {
-        let index = photoSource?() ?? FolderSearchIndex(photos: [])
-        let hits = index.hits(query: query, limit: 8)
-        let rows = DriveSearchMerge.rows(
-            currentHits: hits,
-            currentIDs: Set(index.entries.map(\.id)),
-            currentFolderPath: currentFolderPath?() ?? "",
-            recents: Self.recents().map(\.path),
-            spotlight: remoteItems,
-            query: query,
-            home: NSHomeDirectory(),
-            indexed: diskItems,
-            bootVolumeName: VolumeIndexService.shared.bootVolumeName
-        )
+    /// Checks the saved history against the disk once, on a background
+    /// queue, so opening the palette never stats a slow drive on the main thread.
+    private func validateRecents() {
+        let saved = Self.recentPaths()
+        searchQueue.async { [weak self] in
+            let live = saved.filter { FileManager.default.fileExists(atPath: $0) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.recentPathsCache = live
+                if self.activeQuery.isEmpty { self.refresh(query: "") }
+            }
+        }
+    }
+
+    /// One search, answered off the main thread from memory: the open folder's
+    /// photos, then the folder/file name index. A newer keystroke cancels this
+    /// one; the index is read from a finished snapshot, so nothing waits on
+    /// a drive or on the writer that is keeping the index current.
+    private func runSearch(_ query: String) {
+        searchToken.cancel()
+        let token = SearchCancel()
+        searchToken = token
+        let generation = searchGeneration
+        let photos = photoSource?() ?? FolderSearchIndex(photos: [])
+        let folderPath = currentFolderPath?() ?? ""
+        let recents = recentPathsCache
+        let remote = remoteItems
+        let boot = VolumeIndexService.shared.bootVolumeName
+        let home = NSHomeDirectory()
+        let started = keystrokeAt
+        keystrokeAt = nil
+        searchQueue.async { [weak self] in
+            if token.isCancelled { return }
+            let t0 = DispatchTime.now()
+            let currentHits = photos.hits(query: query, limit: 8)
+            let found = VolumeIndexService.shared.search(query: query, isCancelled: { token.isCancelled })
+            if token.isCancelled { return }
+            let disk = found.folders + found.files
+            let rows = DriveSearchMerge.rows(
+                currentHits: currentHits,
+                currentIDs: [],
+                currentFolderPath: folderPath,
+                recents: recents,
+                spotlight: remote,
+                query: query,
+                home: home,
+                indexed: disk,
+                bootVolumeName: boot
+            )
+            let searchMs = Double(DispatchTime.now().uptimeNanoseconds &- t0.uptimeNanoseconds) / 1_000_000
+            DispatchQueue.main.async {
+                guard let self, !token.isCancelled, generation == self.searchGeneration else { return }
+                self.diskItems = disk
+                self.show(rows: rows, query: query)
+                if let started {
+                    let totalMs = Double(DispatchTime.now().uptimeNanoseconds &- started.uptimeNanoseconds) / 1_000_000
+                    SearchTiming.report(query: query, rows: rows.count, searchMs: searchMs, keystrokeToRowsMs: totalMs)
+                }
+            }
+        }
+    }
+
+    private func show(rows: [DriveSearchMerge.Row], query: String) {
         results = rows.map { row in
             switch row.kind {
             case .currentFile(let id):
                 return .photo(id: id, name: row.name)
             case .folder:
-                return .folder(url: URL(fileURLWithPath: row.path), detail: row.detail)
+                return .folder(url: URL(fileURLWithPath: row.path, isDirectory: true), detail: row.detail)
             case .driveFile:
-                return .driveFile(url: URL(fileURLWithPath: row.path), detail: row.detail)
+                return .driveFile(url: URL(fileURLWithPath: row.path, isDirectory: false), detail: row.detail)
             }
         }
         if results.isEmpty {
-            let indexing = query.count >= 2 && VolumeIndexService.shared.isScanning && diskItems.isEmpty
+            let spotlightPending = query.count >= 3 && (spotlightDebounce != nil || (spotlightQuery != nil && remoteItems.isEmpty))
+            let indexing = query.count >= 2 && VolumeIndexService.shared.isScanning
             emptyLabel.stringValue = (spotlightPending || indexing) ? "searching…" : "no matches"
         } else {
             emptyLabel.stringValue = ""
         }
+        if highlighted >= results.count { highlighted = max(0, results.count - 1) }
         rebuildRows()
-    }
-
-    private func scheduleVolumeSearch(_ query: String) {
-        let generation = searchGeneration
-        VolumeIndexService.shared.search(query: query, limit: 80) { [weak self] entries in
-            guard let self, generation == self.searchGeneration else { return }
-            self.diskItems = entries
-            let waiting = self.spotlightQuery != nil && self.remoteItems.isEmpty
-            self.publish(query: self.activeQuery, spotlightPending: waiting)
-        }
     }
 
     private func scheduleSpotlight(_ query: String) {
         stopSpotlight()
         guard query.count >= 3 else { return }
         let generation = searchGeneration
-        spotlightDebounce = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { [weak self] _ in
+        spotlightDebounce = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: false) { [weak self] _ in
+            self?.spotlightDebounce = nil
             self?.startSpotlight(query, generation: generation)
         }
     }
 
     private func startSpotlight(_ query: String, generation: Int) {
         guard generation == searchGeneration else { return }
+        // Volume attributes are a round trip to each drive's filesystem
+        // daemon: ask off the main thread.
+        searchQueue.async { [weak self] in
+            let scopes = Self.localVolumeScopes()
+            DispatchQueue.main.async {
+                guard let self, generation == self.searchGeneration else { return }
+                self.beginSpotlight(query, generation: generation, scopes: scopes)
+            }
+        }
+    }
+
+    private func beginSpotlight(_ query: String, generation: Int, scopes: [Any]) {
         let mdq = NSMetadataQuery()
         mdq.predicate = Self.spotlightPredicate(query)
-        mdq.searchScopes = Self.localVolumeScopes()
+        mdq.searchScopes = scopes
         mdq.operationQueue = spotlightQueue
         let deliver: (Notification) -> Void = { [weak self] note in
             self?.deliverSpotlight(note, generation: generation, finished: note.name == .NSMetadataQueryDidFinishGathering)
@@ -329,8 +390,8 @@ final class SearchPaletteView: NSView, NSTextFieldDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self, generation == self.searchGeneration else { return }
             self.remoteItems = items
-            self.publish(query: self.activeQuery, spotlightPending: !finished)
             if finished { self.spotlightQuery = nil }
+            self.runSearch(self.activeQuery)
         }
     }
 
@@ -485,4 +546,28 @@ final class SearchPaletteView: NSView, NSTextFieldDelegate {
 private final class ClickRow: NSView {
     var onClick: (() -> Void)?
     override func mouseDown(with event: NSEvent) { onClick?() }
+}
+
+/// A flag a newer keystroke flips to abandon the query before it.
+final class SearchCancel {
+    private let lock = NSLock()
+    private var flag = false
+    var isCancelled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return flag
+    }
+    func cancel() {
+        lock.lock(); flag = true; lock.unlock()
+    }
+}
+
+/// Keystroke-to-rows timing. Slow searches always log; every search logs
+/// when `defaults write <bundle id> FunoSearchTiming -bool YES`.
+enum SearchTiming {
+    static func report(query: String, rows: Int, searchMs: Double, keystrokeToRowsMs: Double) {
+        let verbose = UserDefaults.standard.bool(forKey: "FunoSearchTiming")
+        guard verbose || keystrokeToRowsMs >= 100 else { return }
+        FunoLog.write(String(format: "funo search: '%@' -> %d rows, search %.1f ms, keystroke-to-rows %.1f ms",
+                             query, rows, searchMs, keystrokeToRowsMs))
+    }
 }

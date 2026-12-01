@@ -34,7 +34,17 @@ public struct FolderSearchIndex: Equatable {
 
     /// Case, diacritics, and fullwidth forms. POSIX so Turkish "I" stays "i".
     public static func fold(_ string: String) -> String {
-        string.precomposedStringWithCanonicalMapping.folding(
+        // ASCII is already composed, narrow, and has no marks: folding is a
+        // lowercase. Almost every file and folder name is ASCII, and the
+        // Foundation path below costs microseconds per name.
+        var ascii = true
+        for byte in string.utf8 where byte >= 0x80 { ascii = false; break }
+        if ascii {
+            var needsLower = false
+            for byte in string.utf8 where byte >= 0x41 && byte <= 0x5A { needsLower = true; break }
+            return needsLower ? string.lowercased() : string
+        }
+        return string.precomposedStringWithCanonicalMapping.folding(
             options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
             locale: Locale(identifier: "en_US_POSIX"))
     }

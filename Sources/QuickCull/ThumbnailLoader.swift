@@ -192,12 +192,13 @@ final class ThumbnailLoader {
     private var waiters: [String: [(NSImage?) -> Void]] = [:] // main thread
 
     /// Drop every queued decode for files on `volumePath` before an eject.
+    /// Path-prefix only: `resourceValues(.volumeURLKey)` stats every queued
+    /// file, and on a busy exFAT volume that beachballs the eject click.
     func cancelPending(underVolumePath volumePath: String) {
         assert(Thread.isMainThread)
         for (key, ticket) in pending {
-            let path = key.split(separator: "#").first.map(String.init) ?? ""
-            let volume = (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeURLKey]))?.volume?.path
-            guard volume == volumePath else { continue }
+            let path = key.split(separator: "#", maxSplits: 1).first.map(String.init) ?? ""
+            guard PathNorm.isOnVolume(path, root: volumePath) else { continue }
             ticket.cancelled = true
             pending[key] = nil
         }

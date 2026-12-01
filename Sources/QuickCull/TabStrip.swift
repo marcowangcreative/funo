@@ -94,9 +94,9 @@ final class TabbedContactSheetController: NSViewController {
 
     private func performOpen(_ url: URL, replacingActive: Bool) {
         if grids.isEmpty { _ = view } // force viewDidLoad → first grid
-        let path = url.standardizedFileURL.path
+        let path = url.funoStandardPath
         let snapshot = grids.map {
-            FolderTabPolicy.Tab(path: $0.currentFolderURL?.standardizedFileURL.path)
+            FolderTabPolicy.Tab(path: $0.currentFolderURL?.funoStandardPath)
         }
         let action = FolderTabPolicy.decide(
             opening: path,

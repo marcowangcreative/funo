@@ -73,9 +73,9 @@ public enum DriveSearchMerge {
                             elsewhereLimit: Int = 8) -> [Row] {
         var out: [Row] = []
         var seen = Set<String>()
-        func norm(_ path: String) -> String {
-            URL(fileURLWithPath: path).standardizedFileURL.path
-        }
+        // Pure string work. `URL(fileURLWithPath:)` stats the path, and this
+        // runs for every row of every keystroke.
+        func norm(_ path: String) -> String { PathNorm.normalize(path) }
         let folderNorm = currentFolderPath.isEmpty ? "" : norm(currentFolderPath)
         var owned = Set(currentIDs.map(norm))
 
@@ -95,7 +95,7 @@ public enum DriveSearchMerge {
             guard includePath(key), pooled.insert(key).inserted else { return }
             if !entry.isFolder {
                 if owned.contains(key) { return }
-                if !folderNorm.isEmpty, norm((entry.path as NSString).deletingLastPathComponent) == folderNorm {
+                if !folderNorm.isEmpty, PathNorm.parent(of: key) == folderNorm {
                     return
                 }
             }
@@ -122,22 +122,24 @@ public enum DriveSearchMerge {
         }
 
         let ranked = VolumeNameQuery.rank(pool, query: query, limit: max(pool.count, 1))
-        var folders = 0
-        var elsewhere = 0
+        var folderRows: [Row] = []
+        var fileRows: [Row] = []
         for entry in ranked {
             let key = norm(entry.path)
             guard seen.insert(key).inserted else { continue }
             let detail = VolumeNameQuery.detail(volumeName: entry.volumeName, path: entry.path, home: home)
             if entry.isFolder {
-                guard folders < folderLimit else { continue }
-                out.append(Row(kind: .folder, name: entry.name, path: entry.path, detail: detail))
-                folders += 1
+                guard folderRows.count < folderLimit else { continue }
+                folderRows.append(Row(kind: .folder, name: entry.name, path: entry.path, detail: detail))
             } else {
-                guard elsewhere < elsewhereLimit else { continue }
-                out.append(Row(kind: .driveFile, name: entry.name, path: entry.path, detail: detail))
-                elsewhere += 1
+                guard fileRows.count < elsewhereLimit else { continue }
+                fileRows.append(Row(kind: .driveFile, name: entry.name, path: entry.path, detail: detail))
             }
         }
-        return out
+        // Folders first: typing a folder's name must bring that folder up,
+        // not bury it under photos that happen to share a word. A bare
+        // number is a frame number, so photos stay on top for it.
+        let frameNumber = VolumeNameQuery.tokens(in: query).allSatisfy { $0.allSatisfy(\.isNumber) }
+        return frameNumber ? out + folderRows + fileRows : folderRows + out + fileRows
     }
 }
