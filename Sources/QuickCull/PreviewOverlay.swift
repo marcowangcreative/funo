@@ -103,7 +103,7 @@ final class FilmstripItem: NSCollectionViewItem {
         view.addSubview(caption)
 
         colorDot.wantsLayer = true
-        colorDot.layer?.cornerRadius = Theme.imageRadius
+        colorDot.layer?.cornerRadius = Theme.controlRadius
         colorDot.translatesAutoresizingMaskIntoConstraints = false
         caption.addSubview(colorDot)
 
@@ -469,6 +469,7 @@ final class PreviewOverlayView: NSView {
         captionLine.translatesAutoresizingMaskIntoConstraints = false
         cullPlate.addSubview(captionLine)
         cullSwatch.wantsLayer = true
+        cullSwatch.layer?.cornerRadius = Theme.controlRadius
         cullSwatch.translatesAutoresizingMaskIntoConstraints = false
         cullText.font = Theme.monoCaption
         cullText.textColor = Theme.accent
@@ -547,8 +548,6 @@ final class PreviewOverlayView: NSView {
         infoPanel.wantsLayer = true
         infoPanel.layer?.backgroundColor = Theme.bg1.cgColor
         infoPanel.layer?.cornerRadius = Theme.panelRadius
-        infoPanel.layer?.borderColor = Theme.line.cgColor
-        infoPanel.layer?.borderWidth = 1
         infoPanel.layer?.masksToBounds = true // collapses cleanly to height 0
         infoPanel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(infoPanel)
@@ -641,8 +640,6 @@ final class PreviewOverlayView: NSView {
         facesPanel.wantsLayer = true
         facesPanel.layer?.backgroundColor = Theme.bg1.cgColor
         facesPanel.layer?.cornerRadius = Theme.panelRadius
-        facesPanel.layer?.borderColor = Theme.line.cgColor
-        facesPanel.layer?.borderWidth = 1
         facesPanel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(facesPanel)
         facesPanelWidth = facesPanel.widthAnchor.constraint(equalToConstant: 0)
@@ -1434,7 +1431,7 @@ final class PreviewOverlayView: NSView {
     /// line. "S" whispers, "1/175" speaks. Filename and position sit dim at
     /// the ends; the exposure numbers own the middle.
     private static func footerLine(filename: String, parts: [(String, String)], position: String) -> NSAttributedString {
-        let dim: [NSAttributedString.Key: Any] = [.font: Theme.monoData, .foregroundColor: Theme.tx2]
+        let dim: [NSAttributedString.Key: Any] = [.font: Theme.caption, .foregroundColor: Theme.tx2]
         let bright: [NSAttributedString.Key: Any] = [.font: Theme.monoDataStrong, .foregroundColor: Theme.tx1]
         let line = NSMutableAttributedString(string: filename, attributes: dim)
         for (key, value) in parts {
@@ -1450,13 +1447,8 @@ final class PreviewOverlayView: NSView {
 
     private func infoRow(_ key: String, _ value: String, valueColor: NSColor = Theme.tx0) -> NSView {
         let k = NSTextField(labelWithString: "")
-        // Engraved-key styling: uppercase, mono, letterspaced, dim - the
-        // label recedes so the value (bright mono) carries the line.
-        k.attributedStringValue = NSAttributedString(string: key.uppercased(), attributes: [
-            .font: Theme.monoEyebrow,
-            .foregroundColor: Theme.tx2,
-            .kern: 0.8
-        ])
+        // Dim key, bright value. The label recedes so the value carries the line.
+        k.attributedStringValue = Theme.sectionTitle(key)
         k.setContentHuggingPriority(.required, for: .horizontal)
         let v = NSTextField(labelWithString: value)
         v.font = Theme.monoData

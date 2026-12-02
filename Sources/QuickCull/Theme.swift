@@ -44,7 +44,8 @@ enum Theme {
     static let line   = NSColor(srgbRed: 0.149, green: 0.157, blue: 0.176, alpha: 1) // hairlines
     static let tx0    = NSColor(srgbRed: 0.925, green: 0.929, blue: 0.933, alpha: 1) // primary text
     static let tx1    = NSColor(srgbRed: 0.604, green: 0.624, blue: 0.651, alpha: 1) // secondary
-    static let tx2    = NSColor(srgbRed: 0.361, green: 0.380, blue: 0.404, alpha: 1) // tertiary
+    // Quietest AA-passing tertiary: 4.76:1 on bg0, 4.51:1 on bg1 (WCAG 2.2).
+    static let tx2    = NSColor(srgbRed: 0.478, green: 0.494, blue: 0.518, alpha: 1) // tertiary #7A7E84
     // Aged brass, not template amber: deeper and less saturated than the
     // #E8A33D every generated dark theme ships. Same warm family (selection,
     // stars, live state all keep their meaning) but reads engraved-metal -
@@ -67,18 +68,17 @@ enum Theme {
 
     /// Corner scale, matched to Capture One's workspace.
     ///
-    /// Photographs, thumbnails, the viewer, and selection strokes are square
-    /// (`imageRadius`). Rails, panels, floating sheets, and list rows are
-    /// square (`panelRadius`). Buttons, fields, keycaps, token chips, and
-    /// progress tracks share one radius (`controlRadius`, 3 pt, inside the
-    /// 2-4 pt range on those controls). Color-label chips stay square, the
-    /// same as Capture One's tags.
+    /// Photographs, thumbnails, the viewer, face crops, and selection strokes
+    /// stay square (`imageRadius` = 0). Panels, floating sheets, list rows,
+    /// and caption wells use a tight C1-style radius (`panelRadius`, 4 pt).
+    /// Buttons, fields, keycaps, token chips, color-label swatches, and
+    /// progress tracks share `controlRadius` (3 pt).
     static let imageRadius: CGFloat = 0
-    static let panelRadius: CGFloat = 0
+    static let panelRadius: CGFloat = 4
     static let controlRadius: CGFloat = 3
 
     /// Color tag in the caption. Larger than the old 8px square so it reads
-    /// at thumbnail size, still a square chip, never an edge on the photo.
+    /// at thumbnail size, a tight rounded square, never an edge on the photo.
     static let captionChip: CGFloat = 12
     /// Gap that stays put whether or not the chip and the stars are filled.
     static let captionChipGap: CGFloat = 4
@@ -89,7 +89,7 @@ enum Theme {
     /// A keyboard key drawn as a small keycap chip - how real Mac apps show
     /// shortcuts, instead of typing them into a monospace string. Words stay
     /// in the system font; only the KEY itself is a chip.
-    static func keycap(_ key: String, font: NSFont = Theme.monoEyebrow) -> NSView {
+    static func keycap(_ key: String, font: NSFont = Theme.monoCaption) -> NSView {
         let label = NSTextField(labelWithString: key)
         label.font = font
         label.textColor = Theme.tx1
@@ -98,8 +98,6 @@ enum Theme {
         let chip = NSView()
         chip.wantsLayer = true
         chip.layer?.backgroundColor = Theme.bg3.cgColor
-        chip.layer?.borderColor = Theme.line.cgColor
-        chip.layer?.borderWidth = 1
         chip.layer?.cornerRadius = Theme.controlRadius
         chip.translatesAutoresizingMaskIntoConstraints = false
         chip.addSubview(label)
@@ -146,7 +144,7 @@ enum Theme {
     // chrome), and the ƒ lockup.
 
     // mono - the data voice
-    static var monoEyebrow: NSFont { mono(9, .medium) }        // engraved labels, badges
+    static var monoEyebrow: NSFont { mono(9, .medium) }        // compact data, leftover ramp size
     static var monoCaption: NSFont { mono(10.5) }              // chips, status, small data
     /// Width of five stars in the caption font. The slot is this wide even
     /// when the rating is empty, so the filename does not slide.
@@ -182,14 +180,12 @@ enum Theme {
         return s
     }
 
-    /// Tracked small-caps header style - the ONE header voice app-wide.
-    /// (System font, uppercased, letterspaced: reads "engraved label", not
-    /// "monospace terminal", which was the generated-UI tell.)
+    /// Section header voice: SF semibold, sentence or title case as passed,
+    /// no tracking, no all-caps, no costume monospace.
     static func sectionTitle(_ text: String) -> NSAttributedString {
-        NSAttributedString(string: text.uppercased(), attributes: [
+        NSAttributedString(string: text, attributes: [
             .foregroundColor: tx2,
-            .font: Theme.captionStrong,
-            .kern: 1.4
+            .font: Theme.captionStrong
         ])
     }
 
@@ -207,13 +203,14 @@ final class ColorFilterBar: NSView {
     var onChange: ((Set<Int>) -> Void)?
     private(set) var selected: Set<Int> = []
     private var buttons: [NSButton] = []
+    private var swatches: [NSView] = []
     private var hovered: Int?
 
     init() {
         super.init(frame: .zero)
         let stack = NSStackView()
         stack.orientation = .horizontal
-        stack.spacing = 5
+        stack.spacing = 0
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
@@ -221,32 +218,43 @@ final class ColorFilterBar: NSView {
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            heightAnchor.constraint(equalToConstant: 16)
+            heightAnchor.constraint(equalToConstant: 24)
         ])
 
-        // Six flat squares: five labels, then gray for unlabeled.
-        // Active squares get a 1px light outline. Clicking the last one
-        // off returns to every color. No rings, no halos.
+        // Six 10 pt swatches on 24 pt hit targets: five labels, then gray
+        // for unlabeled. Active swatches get a 1px light outline. Clicking
+        // the last one off returns to every color. No rings, no halos.
         for label in [1, 2, 3, 4, 5, 0] {
             let b = NSButton(title: "", target: self, action: #selector(tapped(_:)))
             b.isBordered = false
             b.setButtonType(.momentaryChange)
             b.tag = label
             b.wantsLayer = true
-            b.layer?.cornerRadius = Theme.imageRadius
+            let swatch = NSView()
+            swatch.wantsLayer = true
+            swatch.layer?.cornerRadius = Theme.controlRadius
             if label == 0 {
-                b.layer?.backgroundColor = Theme.bg3.cgColor
+                swatch.layer?.backgroundColor = Theme.bg3.cgColor
                 b.toolTip = "Show only unlabeled photos (N). Click again to clear."
             } else {
-                b.layer?.backgroundColor = Theme.labelColors[label].cgColor
+                swatch.layer?.backgroundColor = Theme.labelColors[label].cgColor
                 let key = label == 5 ? "P" : "\(label + 5)"
                 b.toolTip = "Show only \(Theme.labelNames[label].lowercased()) (key \(key)). Click another color to include it."
             }
+            swatch.translatesAutoresizingMaskIntoConstraints = false
+            b.addSubview(swatch)
             b.translatesAutoresizingMaskIntoConstraints = false
-            b.widthAnchor.constraint(equalToConstant: 10).isActive = true
-            b.heightAnchor.constraint(equalToConstant: 10).isActive = true
+            NSLayoutConstraint.activate([
+                b.widthAnchor.constraint(equalToConstant: 24),
+                b.heightAnchor.constraint(equalToConstant: 24),
+                swatch.widthAnchor.constraint(equalToConstant: 10),
+                swatch.heightAnchor.constraint(equalToConstant: 10),
+                swatch.centerXAnchor.constraint(equalTo: b.centerXAnchor),
+                swatch.centerYAnchor.constraint(equalTo: b.centerYAnchor)
+            ])
             stack.addArrangedSubview(b)
             buttons.append(b)
+            swatches.append(swatch)
         }
         restyle()
     }
@@ -278,10 +286,12 @@ final class ColorFilterBar: NSView {
 
     private func restyle(animated: Bool = false) {
         let apply = {
+            for swatch in self.swatches {
+                let on = self.selected.contains(swatch.superview?.tag ?? -1)
+                swatch.layer?.borderWidth = on ? 1 : 0
+                swatch.layer?.borderColor = Theme.tx0.cgColor
+            }
             for b in self.buttons {
-                let on = self.selected.contains(b.tag)
-                b.layer?.borderWidth = on ? 1 : 0
-                b.layer?.borderColor = Theme.tx0.cgColor
                 b.alphaValue = 1
             }
         }
@@ -619,5 +629,9 @@ extension Theme {
         /// Pop-up / put-away fade pair.
         static let fadeIn: TimeInterval = 0.13
         static let fadeOut: TimeInterval = 0.11
+        /// Tight sheet shadow - a standard AppKit popover, not a soft glow.
+        static let sheetShadowRadius: CGFloat = 8
+        static let sheetShadowOpacity: Float = 0.3
+        static let sheetShadowOffset = NSSize(width: 0, height: -4)
     }
 }

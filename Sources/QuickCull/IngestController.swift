@@ -375,16 +375,10 @@ final class IngestController: NSWindowController, NSWindowDelegate, NSTableViewD
     }
 
     private func section(_ title: String, _ body: NSView) -> NSView {
-        let rule = NSView()
-        rule.wantsLayer = true
-        rule.layer?.backgroundColor = Theme.line.cgColor
-        rule.translatesAutoresizingMaskIntoConstraints = false
-        rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        let stack = NSStackView(views: [heading(title), rule, body])
+        let stack = NSStackView(views: [heading(title), body])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
-        rule.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         body.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         return stack
     }
@@ -437,9 +431,7 @@ final class IngestController: NSWindowController, NSWindowDelegate, NSTableViewD
 
     private func heading(_ text: String) -> NSTextField {
         let label = NSTextField(labelWithString: "")
-        label.attributedStringValue = NSAttributedString(string: text.uppercased(), attributes: [
-            .font: Theme.monoEyebrow, .foregroundColor: Theme.tx2, .kern: 1.2
-        ])
+        label.attributedStringValue = Theme.sectionTitle(text)
         return label
     }
 

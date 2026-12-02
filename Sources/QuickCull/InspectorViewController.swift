@@ -76,7 +76,7 @@ final class HistogramView: NSView {
         func label(_ text: String, _ color: NSColor, rightAligned: Bool) {
             let attrs: [NSAttributedString.Key: Any] = [
                 .foregroundColor: color,
-                .font: Theme.monoEyebrow
+                .font: Theme.monoCaption
             ]
             let s = NSAttributedString(string: text, attributes: attrs)
             let size = s.size()
@@ -224,7 +224,7 @@ final class InspectorViewController: NSViewController {
             b.setButtonType(.momentaryChange)
             b.tag = label
             b.wantsLayer = true
-            b.layer?.cornerRadius = Theme.imageRadius
+            b.layer?.cornerRadius = Theme.controlRadius
             b.layer?.backgroundColor = Theme.labelColors[label].cgColor
             b.toolTip = "\(Theme.labelNames[label]) label (key \(label + 5))"
             b.translatesAutoresizingMaskIntoConstraints = false

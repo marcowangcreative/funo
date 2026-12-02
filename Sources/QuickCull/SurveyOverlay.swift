@@ -327,7 +327,7 @@ private final class SurveyCell: NSView {
         if store.isRejected(asset.id) {
             starsLabel.attributedStringValue = NSAttributedString(string: "✕", attributes: [
                 .foregroundColor: Theme.red,
-                .font: NSFont.systemFont(ofSize: 11, weight: .bold), .kern: 1.0,
+                .font: NSFont.systemFont(ofSize: 11, weight: .bold),
                 .paragraphStyle: centered
             ])
         } else {

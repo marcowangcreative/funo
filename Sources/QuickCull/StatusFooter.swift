@@ -59,7 +59,7 @@ final class StatusFooterView: NSView {
         topLine.translatesAutoresizingMaskIntoConstraints = false
         addSubview(topLine)
 
-        statusLabel.font = Theme.monoCaption
+        statusLabel.font = Theme.caption
         statusLabel.textColor = Theme.tx1
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.translatesAutoresizingMaskIntoConstraints = false

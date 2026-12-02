@@ -70,9 +70,9 @@ final class FileOpProgressOverlayView: NSView {
         panel.layer?.borderWidth = 1
         panel.layer?.borderColor = Theme.line.cgColor
         panel.layer?.shadowColor = NSColor.black.cgColor
-        panel.layer?.shadowOpacity = 0.4
-        panel.layer?.shadowRadius = 30
-        panel.layer?.shadowOffset = NSSize(width: 0, height: -8)
+        panel.layer?.shadowOpacity = Theme.Panel.sheetShadowOpacity
+        panel.layer?.shadowRadius = Theme.Panel.sheetShadowRadius
+        panel.layer?.shadowOffset = Theme.Panel.sheetShadowOffset
         panel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(panel)
 
@@ -209,9 +209,9 @@ enum QuitFlushOverlay {
         panel.layer?.borderWidth = 1
         panel.layer?.borderColor = Theme.line.cgColor
         panel.layer?.shadowColor = NSColor.black.cgColor
-        panel.layer?.shadowOpacity = 0.4
-        panel.layer?.shadowRadius = 30
-        panel.layer?.shadowOffset = NSSize(width: 0, height: -8)
+        panel.layer?.shadowOpacity = Theme.Panel.sheetShadowOpacity
+        panel.layer?.shadowRadius = Theme.Panel.sheetShadowRadius
+        panel.layer?.shadowOffset = Theme.Panel.sheetShadowOffset
         panel.translatesAutoresizingMaskIntoConstraints = false
 
         let spinner = NSProgressIndicator()

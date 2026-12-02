@@ -205,7 +205,7 @@ final class PhotoItem: NSCollectionViewItem, NSTextFieldDelegate {
         view.addSubview(caption)
 
         colorDot.wantsLayer = true
-        colorDot.layer?.cornerRadius = Theme.imageRadius
+        colorDot.layer?.cornerRadius = Theme.controlRadius
         colorDot.translatesAutoresizingMaskIntoConstraints = false
         caption.addSubview(colorDot)
 
@@ -217,7 +217,7 @@ final class PhotoItem: NSCollectionViewItem, NSTextFieldDelegate {
         markLabel.translatesAutoresizingMaskIntoConstraints = false
         caption.addSubview(markLabel)
 
-        nameLabel.font = Theme.monoCaption
+        nameLabel.font = Theme.caption
         nameLabel.textColor = Theme.tx1
         nameLabel.lineBreakMode = .byTruncatingMiddle
         nameLabel.usesSingleLineMode = true
@@ -820,13 +820,13 @@ final class PhotoGridViewController: NSViewController,
         sub.preferredMaxLayoutWidth = 376
         sub.isSelectable = false
 
-        // Three left-aligned steps: engraved brass key, plain description.
+        // Three left-aligned steps: SF title, plain description.
         func step(_ key: String, _ desc: String) -> NSStackView {
             let k = NSTextField(labelWithString: "")
-            k.attributedStringValue = NSAttributedString(string: key.uppercased(), attributes: [
-                .font: Theme.monoEyebrow, .foregroundColor: Theme.accent, .kern: 1.2])
+            k.attributedStringValue = NSAttributedString(string: key, attributes: [
+                .font: Theme.captionStrong, .foregroundColor: Theme.tx0])
             k.translatesAutoresizingMaskIntoConstraints = false
-            k.widthAnchor.constraint(equalToConstant: 96).isActive = true
+            k.widthAnchor.constraint(equalToConstant: 108).isActive = true
             k.setContentHuggingPriority(.required, for: .horizontal)
             let d = NSTextField(wrappingLabelWithString: desc)
             d.font = Theme.secondary
@@ -848,24 +848,17 @@ final class PhotoGridViewController: NSViewController,
         steps.alignment = .leading
         steps.spacing = 11
 
-        let rule = NSView()
-        rule.wantsLayer = true
-        rule.layer?.backgroundColor = Theme.line.cgColor
-        rule.translatesAutoresizingMaskIntoConstraints = false
-        rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
-
         let dismiss = NSButton(title: "Don't show this again", target: self, action: #selector(dismissWelcome(_:)))
         dismiss.isBordered = false
         dismiss.font = Theme.caption
         dismiss.contentTintColor = .tertiaryLabelColor
 
-        let stack = NSStackView(views: [mark, sub, rule, steps, dismiss])
+        let stack = NSStackView(views: [mark, sub, steps, dismiss])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 14
         stack.setCustomSpacing(10, after: mark)
-        stack.setCustomSpacing(20, after: sub)
-        stack.setCustomSpacing(18, after: rule)
+        stack.setCustomSpacing(24, after: sub)
         stack.setCustomSpacing(20, after: steps)
         stack.edgeInsets = NSEdgeInsets(top: 30, left: 34, bottom: 26, right: 34)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -882,8 +875,7 @@ final class PhotoGridViewController: NSViewController,
             stack.topAnchor.constraint(equalTo: card.topAnchor),
             stack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
             stack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            rule.widthAnchor.constraint(equalTo: card.widthAnchor, constant: -68)
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor)
         ])
         welcomeOverlay = card   // handle for teardown / mutual-exclusion with emptyLabel
         emptyLabel.stringValue = ""   // the card owns the empty screen
@@ -2473,7 +2465,7 @@ final class PhotoGridViewController: NSViewController,
         NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
             color.setFill()
             let chip = rect.insetBy(dx: 2, dy: 2)
-            NSBezierPath(roundedRect: chip, xRadius: Theme.imageRadius, yRadius: Theme.imageRadius).fill()
+            NSBezierPath(roundedRect: chip, xRadius: Theme.controlRadius, yRadius: Theme.controlRadius).fill()
             return true
         }
     }

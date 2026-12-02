@@ -224,9 +224,9 @@ final class FolderSidebarViewController: NSViewController, NSOutlineViewDataSour
     private let scrollView = GraphiteScrollView()
     /// Same header objects for the life of the sidebar. New objects would
     /// collapse every group on the next reload.
-    private let favoritesHeader = FolderNode(url: URL(fileURLWithPath: "/", isDirectory: true), displayName: "FAVORITES", isSectionHeader: true)
-    private let placesHeader = FolderNode(url: URL(fileURLWithPath: "/", isDirectory: true), displayName: "PLACES", isSectionHeader: true)
-    private let drivesHeader = FolderNode(url: URL(fileURLWithPath: "/Volumes", isDirectory: true), displayName: "DRIVES", isSectionHeader: true)
+    private let favoritesHeader = FolderNode(url: URL(fileURLWithPath: "/", isDirectory: true), displayName: "Favorites", isSectionHeader: true)
+    private let placesHeader = FolderNode(url: URL(fileURLWithPath: "/", isDirectory: true), displayName: "Places", isSectionHeader: true)
+    private let drivesHeader = FolderNode(url: URL(fileURLWithPath: "/Volumes", isDirectory: true), displayName: "Drives", isSectionHeader: true)
     /// False until the first reloadData. Later updates are incremental.
     private var treeReady = false
     /// Structural updates can move the selection. That must not be treated

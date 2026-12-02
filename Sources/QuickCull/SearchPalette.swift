@@ -92,9 +92,9 @@ final class SearchPaletteView: NSView, NSTextFieldDelegate {
         panel.layer?.borderWidth = 1
         panel.layer?.borderColor = Theme.line.cgColor
         panel.layer?.shadowColor = NSColor.black.cgColor
-        panel.layer?.shadowOpacity = 0.5
-        panel.layer?.shadowRadius = 24
-        panel.layer?.shadowOffset = CGSize(width: 0, height: -8)
+        panel.layer?.shadowOpacity = Theme.Panel.sheetShadowOpacity
+        panel.layer?.shadowRadius = Theme.Panel.sheetShadowRadius
+        panel.layer?.shadowOffset = Theme.Panel.sheetShadowOffset
         panel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(panel)
 
@@ -443,14 +443,10 @@ final class SearchPaletteView: NSView, NSTextFieldDelegate {
         }
     }
 
-    /// Engraved section label - the FACES-panel convention.
+    /// Section label - same voice as the rest of the chrome.
     private func eyebrow(_ text: String) -> NSView {
         let label = NSTextField(labelWithString: "")
-        label.attributedStringValue = NSAttributedString(string: text, attributes: [
-            .font: Theme.monoEyebrow,
-            .foregroundColor: Theme.tx2,
-            .kern: 1.4
-        ])
+        label.attributedStringValue = Theme.sectionTitle(text)
         let wrap = NSView()
         label.translatesAutoresizingMaskIntoConstraints = false
         wrap.addSubview(label)
@@ -464,9 +460,9 @@ final class SearchPaletteView: NSView, NSTextFieldDelegate {
 
     private func sectionTitle(for result: Result) -> String {
         switch result {
-        case .photo: return "THIS FOLDER"
-        case .folder: return "FOLDERS"
-        case .driveFile: return "FILES"
+        case .photo: return "This folder"
+        case .folder: return "Folders"
+        case .driveFile: return "Files"
         }
     }
 
