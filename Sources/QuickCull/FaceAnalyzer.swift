@@ -49,11 +49,14 @@ struct FaceAnalysis: Codable {
 /// actually being inspected - never for the whole folder.
 final class FaceCropper {
     static let shared = FaceCropper()
-    private let cache = NSCache<NSString, NSArray>()
+    /// A few hundred tiny crops: well under a thumbnail's memory, and enough
+    /// that a long arrow through a wedding does not evict the frame the
+    /// user just left (NSCache dropped them after ~24, often sooner).
+    private static let cacheCapacity = 128
+    private let lock = NSLock()
+    private var cache = LRUMemoryCache<String, [NSImage]>(capacity: cacheCapacity)
 
-    private init() {
-        cache.countLimit = 24 // two dozen photos' worth of tiny crops
-    }
+    private init() {}
 
     /// Crops already in memory, or nil when they still have to be cut.
     /// An empty array is a settled "no faces" verdict, not a cache miss.
@@ -62,8 +65,10 @@ final class FaceCropper {
         guard let analysis = FaceAnalyzer.shared.result(for: asset.id) else { return nil }
         let faces = Array(analysis.faces.prefix(maxFaces))
         if faces.isEmpty { return [] }
-        guard let cached = cache.object(forKey: asset.id as NSString) as? [NSImage],
-              cached.count == faces.count else { return nil }
+        lock.lock()
+        let cached = cache.value(for: asset.id)
+        lock.unlock()
+        guard let cached, cached.count == faces.count else { return nil }
         return Array(zip(cached, faces))
     }
 
@@ -101,7 +106,9 @@ final class FaceCropper {
             }
             DispatchQueue.main.async {
                 if pairs.count == faces.count {
-                    self?.cache.setObject(images as NSArray, forKey: id as NSString)
+                    self?.lock.lock()
+                    self?.cache.set(id, images)
+                    self?.lock.unlock()
                 }
                 completion(pairs)
             }

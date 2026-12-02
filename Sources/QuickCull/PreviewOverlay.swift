@@ -1082,52 +1082,30 @@ final class PreviewOverlayView: NSView {
     /// Cheap: reads cached analysis, converts each face box through the live
     /// zoom/pan transform. Hidden entirely when F is off or nothing's flagged.
     private func updateFaceBadges() {
-        guard showFacesPanel, FaceAnalyzer.shared.isEnabled, index < assets.count,
-              let analysis = FaceAnalyzer.shared.result(for: assets[index].id),
-              !analysis.faces.isEmpty else {
+        let enabled = showFacesPanel && FaceAnalyzer.shared.isEnabled && index < assets.count
+        let analysis = enabled ? FaceAnalyzer.shared.result(for: assets[index].id) : nil
+        let hasFaces = analysis.map { !$0.faces.isEmpty } ?? false
+        let scores = hasFaces ? SharpnessAnalyzer.shared.cachedFaceScores(for: assets[index]) : nil
+        let imgW = stageView.bounds.width, imgH = stageView.bounds.height
+        let stageReady = imgW > 0 && imgH > 0
+        switch FaceBadgeLayout.pass(enabled: enabled, hasFaces: hasFaces,
+                                    hasScores: scores != nil, stageReady: stageReady) {
+        case .hideAll:
             faceBadges.forEach { $0.isHidden = true }
             return
-        }
-        // Grade EVERY face, not just problems: a clean aligned green mark says
-        // "checked, and it's good" - absence only meant "didn't look." (Marco:
-        // seeing green on the keepers is the reassurance.) Cap to the 8 most
-        // prominent so a background crowd never sprouts marks.
-        //
-        // The split is driven by REAL per-face acutance (same metric as the
-        // Focus row), never Vision quality - quality rates a soft face "good"
-        // and drew an aligned green split on an out-of-focus subject. Until the
-        // scores land (sub-second, then memoized) the badges stay hidden; the
-        // completion re-runs this.
-        guard let scores = SharpnessAnalyzer.shared.cachedFaceScores(for: assets[index]) else {
-            faceBadges.forEach { $0.isHidden = true }
-            let gen = showGeneration
-            SharpnessAnalyzer.shared.faceScores(for: assets[index]) { [weak self] result in
-                // Re-run only when scores arrived - a nil result can be
-                // delivered SYNCHRONOUSLY, and re-running on nil in the same
-                // stack frame was the infinite-recursion crash (2026-07-28).
-                // A nil here is a transient decode failure (cold/busy drive):
-                // retry a few times DELAYED (async, so it can't recurse),
-                // generation-guarded so leaving the photo cancels the chain.
-                // Without this, badges just never appeared until the user
-                // backed out and re-entered.
-                guard let self, self.showGeneration == gen else { return }
-                if result != nil {
-                    self.updateFaceBadges()
-                } else if self.faceScoreRetries < 3 {
-                    self.faceScoreRetries += 1
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                        guard let self, self.showGeneration == gen else { return }
-                        self.updateFaceBadges()
-                    }
-                }
-            }
+        case .keepExisting:
+            // Request scores if that's what we're waiting on, but leave
+            // badges that are already on the photograph alone.
+            if hasFaces, scores == nil { requestFaceScores() }
             return
+        case .layout:
+            break
         }
+        guard let analysis, let scores else { return }
+
         let graded = Array(analysis.faces.enumerated()
             .sorted { ($0.element.rect.width * $0.element.rect.height) > ($1.element.rect.width * $1.element.rect.height) }
             .prefix(8))
-        let imgW = stageView.bounds.width, imgH = stageView.bounds.height
-        guard imgW > 0, imgH > 0 else { faceBadges.forEach { $0.isHidden = true }; return }
         // Survey aid: fade out between 1:1 and ~1.6:1 as you pixel-peep one face.
         let zoom = stageScroll.magnification * backingScale
         let fade = max(0, min(1, 1 - (zoom - 1.0) / 0.6))
@@ -1154,6 +1132,29 @@ final class PreviewOverlayView: NSView {
             badge.setFrameOrigin(NSPoint(x: p.x - sz.width / 2, y: p.y + 4))
             badge.alphaValue = fade
             badge.isHidden = false
+        }
+    }
+
+    /// Score the faces on the current frame so the rangefinder split can
+    /// paint. Completions are generation-guarded; a nil result retries a
+    /// few times instead of leaving the badges blank forever.
+    private func requestFaceScores() {
+        guard index < assets.count else { return }
+        let gen = showGeneration
+        SharpnessAnalyzer.shared.faceScores(for: assets[index]) { [weak self] result in
+            // A nil result can be delivered SYNCHRONOUSLY; re-running on nil
+            // in the same stack frame was the infinite-recursion crash
+            // (2026-07-28). Retry delayed, and only while this frame is current.
+            guard let self, self.showGeneration == gen else { return }
+            if result != nil {
+                self.updateFaceBadges()
+            } else if self.faceScoreRetries < 3 {
+                self.faceScoreRetries += 1
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                    guard let self, self.showGeneration == gen else { return }
+                    self.updateFaceBadges()
+                }
+            }
         }
     }
 
@@ -1244,7 +1245,7 @@ final class PreviewOverlayView: NSView {
     /// single arrow is a cache hit. Skipped frames never get here.
     private func prefetchNeighborCrops() {
         guard showFacesPanel, FaceAnalyzer.shared.isEnabled else { return }
-        for offset in [1, -1] {
+        for offset in [1, -1, 2, -2] {
             let n = index + offset
             guard n >= 0, n < assets.count else { continue }
             let neighbor = assets[n]
@@ -1524,6 +1525,13 @@ final class PreviewOverlayView: NSView {
                         guard let self, self.showGeneration == gen else { return }
                         self.rebuildFacesRow()
                     }
+                    return
+                }
+                // A failed recut (cache evicted, then the drive was busy
+                // with thumbnails) must not wipe crops already on screen.
+                if FacesNavigation.retainCropsAfterFailedRecut(
+                    alreadyShowingThisPhoto: self.currentFaceAssetID == asset.id && !self.currentFacePairs.isEmpty
+                ) {
                     return
                 }
                 self.currentFacePairs = []
@@ -1952,7 +1960,16 @@ final class PreviewOverlayView: NSView {
             // rounding, first pass) - re-clamp so the flow layout stays legal.
             applyFilmstripItemSize(for: filmstripHeightConstraint.constant)
         }
-        if atFit { stageScroll.magnify(toFit: stageView.frame) }
+        // magnify(toFit:) animates by default. An animated fit from layout
+        // (a thumbnail swapping in, a filmstrip resize) placed the badges
+        // against a mid-animation transform, hid any that sat outside the
+        // stage for a frame, and often never ran a follow-up pass.
+        if atFit {
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.current.duration = 0
+            stageScroll.magnify(toFit: stageView.frame)
+            NSAnimationContext.endGrouping()
+        }
         updateFaceBadges()
         // Window resized meaningfully → re-fit the right rail to the new space.
         if abs(bounds.width - lastFacesLayoutSize.width) > 50 || abs(bounds.height - lastFacesLayoutSize.height) > 50 {
