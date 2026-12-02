@@ -22,17 +22,21 @@ final class ShortcutsOverlayView: NSView {
             ? [("1–5", "set color label"), ("⌃1–5", "set star rating")]
             : [("1–5", "set star rating"), ("⌃1–5", "set color label")]
         return [
-            Group(title: "RATE & LABEL", rows: rate + [
+            Group(title: "Rate & label", rows: rate + [
                 ("0", "clear rating"), ("X", "reject"), ("U", "unlabel"), ("`", "swap stars / colors")]),
-            Group(title: "LOOK", rows: [
+            Group(title: "Filter", rows: [
+                ("6–9", "red, yellow, green, blue"),
+                ("P", "purple"), ("N", "unlabeled"),
+                ("All", "show every color")]),
+            Group(title: "Look", rows: [
                 ("Space", "expand / collapse"), ("S", "survey compare"),
                 ("Z", "100% zoom"), ("[  ]", "rotate"), ("+  −", "thumbnail size")]),
-            Group(title: "MOVE", rows: [
+            Group(title: "Move", rows: [
                 ("← → ↑ ↓", "move selection"), ("⇧", "+ arrows to extend"), ("Home  End", "first / last")]),
-            Group(title: "FIND & TABS", rows: [
+            Group(title: "Find & tabs", rows: [
                 ("⌘F", "find frames + folders"), ("⌘T", "new tab"), ("⌘W", "close tab"),
                 ("⌘1–9", "jump to tab"), ("⌘←  ⌘→", "cycle tabs")]),
-            Group(title: "FILES", rows: [
+            Group(title: "Files", rows: [
                 ("⌘C ⌘X ⌘V", "copy / cut / paste"), ("⌘⌫", "move to Trash"),
                 ("⌘Z", "undo"), ("⌘O", "open folder"), ("⌘I", "ingest cards")]),
         ]
@@ -54,19 +58,19 @@ final class ShortcutsOverlayView: NSView {
     private func build() {
         panel.wantsLayer = true
         panel.layer?.backgroundColor = Theme.bg1.cgColor
-        panel.layer?.cornerRadius = 14
+        panel.layer?.cornerRadius = Theme.panelRadius
         panel.layer?.borderWidth = 1
         panel.layer?.borderColor = Theme.line.cgColor
         panel.layer?.shadowColor = NSColor.black.cgColor
-        panel.layer?.shadowOpacity = 0.4
-        panel.layer?.shadowRadius = 40
-        panel.layer?.shadowOffset = NSSize(width: 0, height: -10)
+        panel.layer?.shadowOpacity = Theme.Panel.sheetShadowOpacity
+        panel.layer?.shadowRadius = Theme.Panel.sheetShadowRadius
+        panel.layer?.shadowOffset = Theme.Panel.sheetShadowOffset
         panel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(panel)
 
         let title = NSTextField(labelWithString: "")
-        title.attributedStringValue = NSAttributedString(string: "KEYBOARD SHORTCUTS", attributes: [
-            .font: Theme.monoEyebrow, .foregroundColor: Theme.accent, .kern: 2.0])
+        title.attributedStringValue = NSAttributedString(string: "Keyboard shortcuts", attributes: [
+            .font: Theme.headline, .foregroundColor: Theme.tx0])
 
         let hint = NSTextField(labelWithString: "Press / or Esc to close")
         hint.font = Theme.caption
@@ -104,8 +108,7 @@ final class ShortcutsOverlayView: NSView {
 
     private func groupView(_ group: Group) -> NSStackView {
         let header = NSTextField(labelWithString: "")
-        header.attributedStringValue = NSAttributedString(string: group.title, attributes: [
-            .font: Theme.monoEyebrow, .foregroundColor: Theme.tx2, .kern: 1.4])
+        header.attributedStringValue = Theme.sectionTitle(group.title)
         let stack = NSStackView(views: [header])
         stack.orientation = .vertical
         stack.alignment = .leading

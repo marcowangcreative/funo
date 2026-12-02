@@ -45,7 +45,11 @@ enum CR3PreviewExtractor {
     /// rotation flag on the CR3 container - so portrait frames must be
     /// rotated using the container's orientation or they display sideways.
     static func decodePreview(url: URL, maxPixel: CGFloat) -> NSImage? {
-        guard let jpeg = fullSizeJPEGData(from: url),
+        // One exact read of the JPEG range (plus the 64 KB header), instead
+        // of paging the range in through a memory map and opening the file
+        // again in ImageIO for the orientation. Same bytes, ~3 reads not ~47.
+        let fast = CR3FastRead.fullSizeJPEG(url)
+        guard let jpeg = fast?.jpeg ?? fullSizeJPEGData(from: url),
               let source = CGImageSourceCreateWithData(jpeg as CFData, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -58,13 +62,13 @@ enum CR3PreviewExtractor {
         let jpegProps = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let jpegHasOrientation = jpegProps?[kCGImagePropertyOrientation] != nil
         if !jpegHasOrientation {
-            let containerOrientation = ImageTransform.containerOrientation(of: url)
+            let containerOrientation = fast?.orientation ?? ImageTransform.containerOrientation(of: url)
             let degrees = ImageTransform.degreesCW(fromEXIFOrientation: containerOrientation)
             if degrees != 0 {
                 cg = ImageTransform.rotate(cg, degreesCW: degrees)
             }
         }
-        return NSImage(cgImage: cg, size: .zero)
+        return QuickCullImage.fromCGImage(cg)
     }
 
     // MARK: - ISO-BMFF plumbing
