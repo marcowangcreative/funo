@@ -12,7 +12,7 @@
 ## Cull
 - **Keyboard-first rhythm** — 1–5 stars, ⌃1–5 color labels, X reject, 0 clear. In expanded view every rating auto-advances to the next frame.
 - **Color-first mode** — press ` to flip the scheme: 1–5 become color labels, ⌃1–5 become stars. For color-driven workflows.
-- **Lightroom-matched filtering** — star threshold with at least / exactly / at most, color-label filters including "no label," rejects view. Same vocabulary, zero translation.
+- **Filtering** — star threshold (at least / exactly / at most) and a Photo Mechanic-style color-class bar: each color toggles on or off, and the last box shows or hides unlabeled photos (⇧⌘U). Rejects view. Hidden frames leave the grid and the loupe.
 - **Expanded view** — full-window preview with Z to 100%, scroll-wheel zoom, drag pan. Resizable filmstrip with ratings and labels on every frame. RGB histogram with clipping warnings, full EXIF.
 - **Survey mode** — S compares 2–4 selected frames side by side with *synchronized zoom*: scroll on any frame and all frames zoom to the same spot. The sharpest frame wears the crown.
 - **Selection-scoped review** — select ten photos, hit Space, and expanded view contains exactly those ten. The filmstrip and arrows never leave your working set.

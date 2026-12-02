@@ -1,4 +1,5 @@
 import AppKit
+import QuickCullCore
 import Sparkle
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -17,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             && Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil
     }
     private weak var colorFirstMenuItem: NSMenuItem?
+    private weak var unlabeledMenuItem: NSMenuItem?
     private weak var clearCachesMenuItem: NSMenuItem?
     private var titleLabel: NSTextField?
     private var titleObservation: NSKeyValueObservation?
@@ -340,6 +342,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         self.colorFirstMenuItem = colorFirstItem
         NotificationCenter.default.addObserver(self, selector: #selector(cullModeDidChange),
                                                name: RatingsStore.cullModeChanged, object: nil)
+        // The last box on the color-class bar. Checked while unlabeled
+        // photos are visible; ⇧⌘U toggles it from the grid or the loupe.
+        let unlabeledItem = NSMenuItem(title: "Show Unlabeled Photos",
+                                       action: #selector(toggleUnlabeledPhotos(_:)),
+                                       keyEquivalent: "u")
+        unlabeledItem.keyEquivalentModifierMask = [.command, .shift]
+        unlabeledItem.target = self
+        unlabeledItem.state = .on
+        viewMenu.addItem(unlabeledItem)
+        self.unlabeledMenuItem = unlabeledItem
+        NotificationCenter.default.addObserver(self, selector: #selector(colorFilterDidChange(_:)),
+                                               name: .quickCullColorFilterChanged, object: nil)
         viewMenu.addItem(.separator())
         let welcomeItem = NSMenuItem(title: "Show Welcome Screen",
                                      action: #selector(showWelcomeScreen(_:)), keyEquivalent: "")
@@ -469,6 +483,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func toggleColorFirst(_ sender: Any?) {
         RatingsStore.shared.colorFirstRating.toggle()
+    }
+
+    @objc private func toggleUnlabeledPhotos(_ sender: Any?) {
+        // Menu equivalents are app-global. A rename field must not lose
+        // the key, and it also must not flip the filter underneath.
+        if activeTextEditor != nil { return }
+        mainController.toggleUnlabeledPhotos()
+    }
+
+    @objc private func colorFilterDidChange(_ note: Notification) {
+        let shown = note.userInfo?["showsUnlabeled"] as? Bool ?? true
+        unlabeledMenuItem?.state = shown ? .on : .off
     }
 
     /// Keep the menu checkmark in sync however the mode was flipped (menu or

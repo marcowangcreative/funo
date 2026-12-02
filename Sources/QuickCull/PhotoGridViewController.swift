@@ -1,4 +1,5 @@
 import AppKit
+import QuickCullCore
 
 /// Item view that reports double-clicks without disturbing the collection
 /// view's normal click-to-select machinery.
@@ -259,12 +260,16 @@ final class PhotoGridViewController: NSViewController,
     private var allAssets: [PhotoAsset] = []
     private(set) var displayedAssets: [PhotoAsset] = []
     /// Stars filter as a THRESHOLD (click the 3rd star = 3★ & up, like
-    /// Lightroom) because ratings are a scale; colors multi-select because
-    /// labels are categories. nil / empty = no filter.
+    /// Lightroom) because ratings are a scale. Colors are independent
+    /// on/off boxes (Photo Mechanic): every class starts visible, and a
+    /// photo shows when its own box is on. nil = no star filter.
     private var starThreshold: Int?
     private var starComparison: RatingComparison = .atLeast
     private var rejectsOnly = false
-    private var colorFilter: Set<Int> = []   // 0 = "no label" (grey dot)
+    private var colorFilter: ColorLabelFilter.State = {
+        let hidden = UserDefaults.standard.array(forKey: ColorLabelFilter.defaultsKey) as? [Int] ?? []
+        return ColorLabelFilter.State(hiddenLabels: hidden)
+    }()
     private var sortKey: SortKey = .name
     private var sortAscending = true
     private var captureDates: [String: Date] = [:]
@@ -349,6 +354,7 @@ final class PhotoGridViewController: NSViewController,
     func didBecomeActiveTab() {
         guard !isActiveTab else { return }
         isActiveTab = true
+        postColorFilterNotification()
         if reloadPendingWhileInactive {
             // The folder changed on disk while this tab was frozen.
             reloadPendingWhileInactive = false
@@ -454,11 +460,16 @@ final class PhotoGridViewController: NSViewController,
         toolbar.addSubview(filterBar)
 
         colorFilterBar.translatesAutoresizingMaskIntoConstraints = false
-        colorFilterBar.onChange = { [weak self] labels in
-            self?.colorFilter = labels
-            self?.applyFilter(keepSelection: true)
+        colorFilterBar.setFilter(colorFilter)
+        colorFilterBar.onChange = { [weak self] state in
+            guard let self else { return }
+            self.colorFilter = state
+            self.persistColorFilter()
+            self.applyFilter(keepSelection: true)
+            self.postColorFilterNotification()
         }
         toolbar.addSubview(colorFilterBar)
+        postColorFilterNotification()
 
         let sortLabel = Theme.sectionHeader("Sort")
         sortLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -748,14 +759,62 @@ final class PhotoGridViewController: NSViewController,
     @objc private func clearAllFilters(_ sender: Any?) {
         starThreshold = nil
         rejectsOnly = false
-        colorFilter = []
+        colorFilter = .showAll
         filterBar.clear()
         colorFilterBar.clear()
+        persistColorFilter()
         applyFilter(keepSelection: true)
+        postColorFilterNotification()
     }
 
     private var isFiltering: Bool {
-        rejectsOnly || starThreshold != nil || !colorFilter.isEmpty
+        rejectsOnly || starThreshold != nil || colorFilter.hidesAnything
+    }
+
+    /// True when at least one color class is switched off.
+    var colorFilterHidesAnything: Bool { colorFilter.hidesAnything }
+
+    /// Flip the no-color box. `focusID` is the frame to keep (the loupe's
+    /// current photo) when it differs from the grid selection.
+    func toggleUnlabeled(focusID: String? = nil) {
+        colorFilter = colorFilter.toggling(ColorLabelFilter.unlabeled)
+        colorFilterBar.setFilter(colorFilter)
+        persistColorFilter()
+        applyFilter(keepSelection: true, focusID: focusID)
+        postColorFilterNotification()
+    }
+
+    /// A label edit may have pushed a photo into or out of the filter.
+    /// Reload only when membership actually changes — a full grid reload
+    /// on every key would fight thumbnail delivery.
+    func refilterAfterColorChange(focusID: String) {
+        guard colorFilter.hidesAnything else {
+            refreshVisibleCullStates()
+            return
+        }
+        let shown = colorFilter.shows(label: RatingsStore.shared.colorLabel(for: focusID))
+        let wasShown = displayedAssets.contains { $0.id == focusID }
+        if shown == wasShown {
+            refreshVisibleCullStates()
+            return
+        }
+        applyFilter(keepSelection: true, focusID: focusID)
+    }
+
+    private func persistColorFilter() {
+        let hidden = colorFilter.hiddenLabels
+        if hidden.isEmpty {
+            UserDefaults.standard.removeObject(forKey: ColorLabelFilter.defaultsKey)
+        } else {
+            UserDefaults.standard.set(hidden, forKey: ColorLabelFilter.defaultsKey)
+        }
+    }
+
+    private func postColorFilterNotification() {
+        NotificationCenter.default.post(
+            name: .quickCullColorFilterChanged,
+            object: nil,
+            userInfo: ["showsUnlabeled": colorFilter.showsUnlabeled])
     }
 
     private func updateFilterStrip() {
@@ -773,11 +832,11 @@ final class PhotoGridViewController: NSViewController,
                 ? "exactly \(starThreshold)★"
                 : "\(starThreshold)★ \(starComparison.label)")
         }
-        if !colorFilter.isEmpty {
-            let names = colorFilter.sorted().map { $0 == 0 ? "unlabeled" : Theme.labelNames[$0].lowercased() }
-            parts.append(names.joined(separator: "/"))
+        if colorFilter.hidesAnything {
+            let names = colorFilter.hiddenLabels.map { $0 == 0 ? "no color" : Theme.labelNames[$0].lowercased() }
+            parts.append("hiding " + names.joined(separator: ", "))
         }
-        let text = "Showing \(displayedAssets.count) of \(allAssets.count)  ·  filtered to \(parts.joined(separator: " + "))   -   Show All ✕"
+        let text = "Showing \(displayedAssets.count) of \(allAssets.count)  ·  \(parts.joined(separator: " + "))   -   Show All ✕"
         filterStrip.attributedTitle = NSAttributedString(string: text, attributes: [
             .foregroundColor: Theme.accent,
             .font: Theme.secondaryStrong
@@ -945,7 +1004,7 @@ final class PhotoGridViewController: NSViewController,
         // A photo whose adopted value matches the active filter must APPEAR,
         // not just repaint. A full grid reload is a main-thread hit on big
         // folders, so pay it only when a filter could be hiding photos.
-        let filterActive = rejectsOnly || starThreshold != nil || !colorFilter.isEmpty
+        let filterActive = rejectsOnly || starThreshold != nil || colorFilter.hidesAnything
         if filterActive {
             preserveScrollOnNextApply = true
             applyFilter(keepSelection: true)
@@ -989,8 +1048,9 @@ final class PhotoGridViewController: NSViewController,
     /// still start at the top.
     private var preserveScrollOnNextApply = false
 
-    private func applyFilter(keepSelection: Bool) {
-        let previous = keepSelection ? selectedAsset : nil
+    private func applyFilter(keepSelection: Bool, focusID: String? = nil) {
+        let previousID = keepSelection ? (focusID ?? selectedAsset?.id) : nil
+        let previousOrder = keepSelection ? displayedAssets.map(\.id) : []
         displayedAssets = allAssets.filter { asset in
             let store = RatingsStore.shared
             if rejectsOnly {
@@ -1004,12 +1064,15 @@ final class PhotoGridViewController: NSViewController,
                 case .atMost:  guard rating <= starThreshold else { return false }
                 }
             }
-            if !colorFilter.isEmpty {
-                guard colorFilter.contains(store.colorLabel(for: asset.id)) else { return false }
+            if colorFilter.hidesAnything {
+                guard colorFilter.shows(label: store.colorLabel(for: asset.id)) else { return false }
             }
             return true
         }
-        let savedOrigin: NSPoint? = preserveScrollOnNextApply
+        // keepSelection also holds the scroll position. A label change that
+        // drops the current frame must not throw the contact sheet back to
+        // the top before we land on the next visible photo.
+        let savedOrigin: NSPoint? = (preserveScrollOnNextApply || keepSelection)
             ? scrollView.contentView.bounds.origin : nil
         preserveScrollOnNextApply = false
         collectionView.reloadData()
@@ -1045,8 +1108,22 @@ final class PhotoGridViewController: NSViewController,
             } else {
                 onSelectionChanged?(nil)
             }
-        } else if let previous, let index = displayedAssets.firstIndex(where: { $0.id == previous.id }) {
-            select(index: index)
+        } else if keepSelection {
+            let visible = Set(displayedAssets.map(\.id))
+            if let id = ColorLabelFilter.continuedSelection(
+                previousOrder: previousOrder,
+                focusID: previousID,
+                isStillVisible: { visible.contains($0) }
+            ), let index = displayedAssets.firstIndex(where: { $0.id == id }) {
+                select(index: index)
+            } else if !displayedAssets.isEmpty {
+                // Nothing from the previous on-screen order survived (the
+                // filter now shows a different set). Start at the first
+                // photo of that set.
+                select(index: 0)
+            } else {
+                onSelectionChanged?(nil)
+            }
         } else if !displayedAssets.isEmpty {
             select(index: 0)
         } else {
@@ -1065,8 +1142,11 @@ final class PhotoGridViewController: NSViewController,
             return
         }
         var parts: [String] = []
-        parts.append("\(allAssets.count) photos")
-        if isFiltering { parts.append("showing \(displayedAssets.count)") }
+        if isFiltering, displayedAssets.count != allAssets.count {
+            parts.append("\(displayedAssets.count) of \(allAssets.count) shown")
+        } else {
+            parts.append("\(allAssets.count) photos")
+        }
         if pairedHidden > 0 { parts.append("+\(pairedHidden) paired JPEGs hidden") }
         parts.append(String(format: "folder read %.0f ms", scanMS))
         if let ms = firstThumbMS { parts.append(String(format: "first thumb %.0f ms", ms)) }
@@ -2032,11 +2112,24 @@ final class PhotoGridViewController: NSViewController,
     private func applyToSelection(advance: Bool = true, _ change: (String) -> Void) {
         let ips = collectionView.selectionIndexPaths.sorted()
         guard !ips.isEmpty else { return }
+        let focusID = selectedAsset?.id
+        var membershipChanged = false
         // Rating with a multi-selection rates every selected photo.
         for ip in ips where ip.item < displayedAssets.count {
             let asset = displayedAssets[ip.item]
+            let before = RatingsStore.shared.colorLabel(for: asset.id)
             change(asset.id)
+            let after = RatingsStore.shared.colorLabel(for: asset.id)
+            if colorFilter.hidesAnything, colorFilter.shows(label: before) != colorFilter.shows(label: after) {
+                membershipChanged = true
+            }
             (collectionView.item(at: ip) as? PhotoItem)?.refreshCullState(assetID: asset.id)
+        }
+        if membershipChanged {
+            // The edited frame may have just left the filter. Land on the
+            // next photo that is still visible instead of reloading at 0.
+            applyFilter(keepSelection: true, focusID: focusID)
+            return
         }
         updateStatus()
         if let last = ips.last, last.item < displayedAssets.count {

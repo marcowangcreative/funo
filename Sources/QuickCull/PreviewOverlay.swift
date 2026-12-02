@@ -1,4 +1,5 @@
 import AppKit
+import QuickCullCore
 
 /// Keeps the photo centered when it's smaller than the viewport -
 /// without this, NSScrollView pins the image to the bottom-left and
@@ -299,6 +300,17 @@ final class PreviewOverlayView: NSView {
     var onClose: ((Int) -> Void)?
     /// Called whenever a rating/reject/color changes, so the grid can repaint.
     var onCullChanged: (() -> Void)?
+    /// Photos the loupe should page through while a color filter is hiding
+    /// classes, in display order. Nil means the filter is not hiding
+    /// anything and the open sequence stays as it was.
+    var replacementAssets: (() -> [PhotoAsset]?)?
+
+    /// The frame on screen. The grid uses this so a label change doesn't
+    /// jump the selection back to the first photo.
+    var focusedAssetID: String? {
+        guard assets.indices.contains(index) else { return nil }
+        return assets[index].id
+    }
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -1391,6 +1403,83 @@ final class PreviewOverlayView: NSView {
         showCurrent()
     }
 
+    /// Rebuild the filmstrip from the grid's filtered list. Hidden photos
+    /// drop out; the current frame stays if it still qualifies, otherwise
+    /// the next visible frame takes its place. `advanceIfRemains` is the
+    /// rate-and-advance step, and it does not also fire when the current
+    /// frame itself just disappeared — that landing IS the move.
+    func resyncVisibility() {
+        guard let id = focusedAssetID else { return }
+        adoptVisibleList(previousID: id, advanceIfRemains: false)
+    }
+
+    private func adoptVisibleList(previousID: String, advanceIfRemains: Bool) {
+        guard let next = replacementAssets?() else {
+            refreshFilmstrip()
+            refreshCullPlate(flash: true)
+            if advanceIfRemains { step(1) }
+            return
+        }
+        let oldIDs = assets.map(\.id)
+        let nextIDs = next.map(\.id)
+        if Set(oldIDs) == Set(nextIDs) {
+            refreshFilmstrip()
+            refreshCullPlate(flash: true)
+            if advanceIfRemains { step(1) }
+            return
+        }
+        let mergedIDs = ColorLabelFilter.mergedVisibleOrder(previous: oldIDs, visible: nextIDs)
+        guard !mergedIDs.isEmpty else {
+            onClose?(index)
+            return
+        }
+        let byID = Dictionary(uniqueKeysWithValues: next.map { ($0.id, $0) })
+        let merged = mergedIDs.compactMap { byID[$0] }
+        guard let landed = ColorLabelFilter.continuedSelection(
+            previousOrder: oldIDs,
+            focusID: previousID,
+            isStillVisible: { nextIDs.contains($0) }
+        ), let landedIndex = merged.firstIndex(where: { $0.id == landed }) else {
+            onClose?(index)
+            return
+        }
+        let samePhoto = landed == previousID
+        assets = merged
+        index = landedIndex
+        filmstripView.reloadData()
+        if samePhoto {
+            refreshChromeKeepingImage()
+            if advanceIfRemains { step(1) }
+        } else {
+            showCurrent()
+        }
+    }
+
+    /// Filter changed around the frame already on screen. Update the count
+    /// and the filmstrip without resetting zoom or re-decoding the photo.
+    private func refreshChromeKeepingImage() {
+        guard assets.indices.contains(index) else { return }
+        let asset = assets[index]
+        let position = "\(index + 1) / \(assets.count)"
+        infoLabel.attributedStringValue = Self.footerLine(
+            filename: asset.filename, parts: [], position: position)
+        let url = asset.url
+        let gen = showGeneration
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let parts = InspectorViewController.exifSummaryParts(for: url)
+            DispatchQueue.main.async {
+                guard let self, self.showGeneration == gen,
+                      self.assets.indices.contains(self.index),
+                      self.assets[self.index].id == asset.id else { return }
+                let live = "\(self.index + 1) / \(self.assets.count)"
+                self.infoLabel.attributedStringValue = Self.footerLine(
+                    filename: asset.filename, parts: parts, position: live)
+            }
+        }
+        refreshFilmstrip()
+        refreshCullPlate(flash: true)
+    }
+
     private func cullChanged() {
         refreshFilmstrip()
         refreshCullPlate(flash: true)
@@ -1514,26 +1603,35 @@ final class PreviewOverlayView: NSView {
             let id = assets[index].id
             if RatingsStore.shared.digitSetsStar(control: ctrl) {
                 RatingsStore.shared.setRating(n, for: id)
+                cullChanged()
+                step(1) // rate-and-advance
             } else {
                 RatingsStore.shared.setColorLabel(n, for: id)
+                onCullChanged?()
+                // If the new label is filtered out, landing on the next
+                // visible frame is the advance — don't step a second time.
+                adoptVisibleList(previousID: id, advanceIfRemains: true)
             }
-            cullChanged()
-            step(1) // rate/color-and-advance
             return true
         case "0":
             let id = assets[index].id
             if RatingsStore.shared.digitSetsStar(control: ctrl) {
                 RatingsStore.shared.setRating(0, for: id)
+                cullChanged()
+                step(1)
             } else {
                 RatingsStore.shared.setColorLabel(0, for: id)
+                onCullChanged?()
+                adoptVisibleList(previousID: id, advanceIfRemains: true)
             }
-            cullChanged()
-            step(1) // clear-and-advance, same rhythm
             return true
         case "u":
-            // Unlabel - clears the color outright.
-            RatingsStore.shared.setColorLabel(0, for: assets[index].id)
-            cullChanged()
+            // Unlabel - clears the color outright. Stay put unless that
+            // drops the frame out of the color filter.
+            let id = assets[index].id
+            RatingsStore.shared.setColorLabel(0, for: id)
+            onCullChanged?()
+            adoptVisibleList(previousID: id, advanceIfRemains: false)
             return true
         case "x":
             RatingsStore.shared.toggleRejected(assets[index].id)

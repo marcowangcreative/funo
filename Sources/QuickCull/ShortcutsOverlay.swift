@@ -26,7 +26,8 @@ final class ShortcutsOverlayView: NSView {
                 ("0", "clear rating"), ("X", "reject"), ("U", "unlabel"), ("`", "swap stars / colors")]),
             Group(title: "LOOK", rows: [
                 ("Space", "expand / collapse"), ("S", "survey compare"),
-                ("Z", "100% zoom"), ("[  ]", "rotate"), ("+  −", "thumbnail size")]),
+                ("Z", "100% zoom"), ("[  ]", "rotate"), ("+  −", "thumbnail size"),
+                ("⇧⌘U", "show / hide unlabeled")]),
             Group(title: "MOVE", rows: [
                 ("← → ↑ ↓", "move selection"), ("⇧", "+ arrows to extend"), ("Home  End", "first / last")]),
             Group(title: "FIND & TABS", rows: [

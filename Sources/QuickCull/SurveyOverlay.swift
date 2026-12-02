@@ -12,6 +12,9 @@ final class SurveyOverlay: NSView {
 
     var onClose: (() -> Void)?
     var onCullChanged: (() -> Void)?
+    /// A color label changed on the focused frame. The grid refilters
+    /// without removing this comparison.
+    var onColorLabelChanged: ((String) -> Void)?
     var onOpenFull: ((PhotoAsset) -> Void)?
 
     private var assets: [PhotoAsset] = []
@@ -210,6 +213,7 @@ final class SurveyOverlay: NSView {
         guard let chars = event.charactersIgnoringModifiers?.lowercased(), !chars.isEmpty else { return false }
         let ctrl = event.modifierFlags.contains(.control)
         if ctrl, !["0", "1", "2", "3", "4", "5"].contains(chars) { return false }
+        var labelChanged = false
         switch chars {
         case "z":
             toggleZoom(); return true
@@ -219,24 +223,31 @@ final class SurveyOverlay: NSView {
                 RatingsStore.shared.setRating(n, for: focusedID)
             } else {
                 RatingsStore.shared.setColorLabel(n, for: focusedID)
+                labelChanged = true
             }
         case "0":
             if RatingsStore.shared.digitSetsStar(control: ctrl) {
                 RatingsStore.shared.setRating(0, for: focusedID)
             } else {
                 RatingsStore.shared.setColorLabel(0, for: focusedID)
+                labelChanged = true
             }
         case "x":
             RatingsStore.shared.toggleRejected(focusedID)
         case "u":
             RatingsStore.shared.setColorLabel(0, for: focusedID)
+            labelChanged = true
         case "s":
             onClose?()
         default:
             return false
         }
         cells[focusedIndex].refreshCull()
-        onCullChanged?()
+        if labelChanged {
+            onColorLabelChanged?(focusedID)
+        } else {
+            onCullChanged?()
+        }
         return true
     }
 }

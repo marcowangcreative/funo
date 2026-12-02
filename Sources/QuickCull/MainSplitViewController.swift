@@ -316,6 +316,9 @@ final class MainSplitViewController: NSSplitViewController {
         overlay.onCullChanged = { [weak self] in
             self?.grid.refreshVisibleCullStates()
         }
+        overlay.onColorLabelChanged = { [weak self] id in
+            self?.grid.refilterAfterColorChange(focusID: id)
+        }
         overlay.onOpenFull = { [weak self] asset in
             guard let self else { return }
             self.closeSurvey()
@@ -353,26 +356,44 @@ final class MainSplitViewController: NSSplitViewController {
             start = pos
         }
         let scoped = scope.count != all.count
+        previewScopeIDs = scoped ? Set(scope.map(\.id)) : nil
 
         let overlay = PreviewOverlayView(frame: container.bounds)
         overlay.autoresizingMask = [.width, .height]
-        overlay.onClose = { [weak self] lastIndex in
+        overlay.replacementAssets = { [weak self] in
+            guard let self, self.grid.colorFilterHidesAnything else { return nil }
+            return self.assetsForPreview()
+        }
+        overlay.onClose = { [weak self, weak overlay] lastIndex in
             guard let self else { return }
-            // lastIndex is within the SCOPE - map back to a grid index.
-            let asset = scope[max(0, min(lastIndex, scope.count - 1))]
+            // The loupe index is into the filtered sequence, which can be
+            // shorter than the scope captured at open. Identify the frame
+            // by id so a hidden photo doesn't land the grid on the wrong one.
+            let currentID = overlay?.focusedAssetID
+                ?? scope[max(0, min(lastIndex, scope.count - 1))].id
             if scoped {
-                // Coming back from a scoped pass, the range is still the
-                // user's working set - keep it selected, focus the last frame.
                 self.closePreview()
-                self.grid.select(ids: scope.map { $0.id }, focusID: asset.id)
-            } else {
-                let gridIndex = self.grid.displayedAssets.firstIndex { $0.id == asset.id } ?? index
+                let ids = scope.map(\.id)
+                let visible = Set(self.grid.displayedAssets.map(\.id))
+                let focus = visible.contains(currentID)
+                    ? currentID
+                    : ids.first { visible.contains($0) }
+                if let focus {
+                    self.grid.select(ids: ids, focusID: focus)
+                }
+            } else if let gridIndex = self.grid.displayedAssets.firstIndex(where: { $0.id == currentID }) {
                 self.closePreview()
                 self.grid.select(index: gridIndex)
+            } else {
+                self.closePreview()
             }
         }
         overlay.onCullChanged = { [weak self] in
-            self?.grid.refreshVisibleCullStates()
+            guard let self, let id = self.previewOverlay?.focusedAssetID else {
+                self?.grid.refreshVisibleCullStates()
+                return
+            }
+            self.grid.refilterAfterColorChange(focusID: id)
         }
         container.addSubview(overlay)
         overlay.present(assets: scope, startIndex: start)
@@ -380,9 +401,28 @@ final class MainSplitViewController: NSSplitViewController {
         previewOverlay = overlay
     }
 
+    /// Selection-scoped loupe keeps that working set. Otherwise the loupe
+    /// follows whatever the color filter currently leaves in the grid.
+    private var previewScopeIDs: Set<String>?
+
+    private func assetsForPreview() -> [PhotoAsset] {
+        let visible = grid.displayedAssets
+        guard let scope = previewScopeIDs else { return visible }
+        return visible.filter { scope.contains($0.id) }
+    }
+
+    /// View ▸ Show Unlabeled Photos, and ⇧⌘U. Works from the grid and the
+    /// loupe; the frame on screen stays, or moves to the next visible one.
+    func toggleUnlabeledPhotos() {
+        let focus = previewOverlay?.focusedAssetID
+        grid.toggleUnlabeled(focusID: focus)
+        previewOverlay?.resyncVisibility()
+    }
+
     private func closePreview() {
         previewOverlay?.removeFromSuperview()
         previewOverlay = nil
+        previewScopeIDs = nil
         grid.refreshVisibleCullStates()
         if let window = view.window {
             // Hand keyboard focus back to the grid.

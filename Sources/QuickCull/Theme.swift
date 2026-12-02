@@ -1,4 +1,5 @@
 import AppKit
+import QuickCullCore
 
 /// Photo surround: the background photos are judged against. Chrome stays
 /// graphite; only the stage and contact-sheet backdrop change. 18% gray is
@@ -172,12 +173,13 @@ enum Theme {
     }
 }
 
-/// Five color dots that act as an exclusive filter toggle - click a color to
-/// show only that label, click it again to clear. Combines with the star
-/// filter (both apply).
+/// Color-class filter, Photo Mechanic style. Each box toggles that class
+/// on or off. Every box starts ON (everything visible). The last box is
+/// the hollow "no color" swatch: it shows or hides unlabeled photos.
+/// Combines with the star filter (both apply).
 final class ColorFilterBar: NSView {
-    var onChange: ((Set<Int>) -> Void)?
-    private(set) var selected: Set<Int> = []
+    var onChange: ((ColorLabelFilter.State) -> Void)?
+    private(set) var filter: ColorLabelFilter.State = .showAll
     private var buttons: [NSButton] = []
     private var hovered: Int?
 
@@ -195,12 +197,9 @@ final class ColorFilterBar: NSView {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             heightAnchor.constraint(equalToConstant: 24)
         ])
-        // Ring-and-gap dots: an 18pt button whose border is the selection
-        // ring, with the 12pt color dot inset as a sublayer - selecting
-        // draws a ring *around* the dot with breathing room instead of
-        // fattening the dot itself. Geometry never changes; only the ring
-        // and alpha do.
-        // R Y G B P, then Lightroom's grey = "no label" (the to-do pile).
+        // R Y G B P, then the hollow no-color box. An 18pt hit target holds
+        // a 12pt swatch. On is full strength; off dims the swatch. Geometry
+        // never changes — only alpha does — so the toolbar doesn't reflow.
         for label in [1, 2, 3, 4, 5, 0] {
             let b = NSButton(title: "", target: self, action: #selector(tapped(_:)))
             b.isBordered = false
@@ -208,20 +207,19 @@ final class ColorFilterBar: NSView {
             b.tag = label
             b.wantsLayer = true
             b.layer?.cornerRadius = 9
-            let dot = CALayer()
-            dot.frame = CGRect(x: 3, y: 3, width: 12, height: 12)
-            dot.cornerRadius = 6
             if label == 0 {
-                dot.backgroundColor = NSColor(white: 0.42, alpha: 1).cgColor
-                dot.borderColor = Theme.line.cgColor
-                dot.borderWidth = 1
-                b.toolTip = "Show photos with no color label"
+                b.layer?.addSublayer(Self.noColorSwatch())
+                b.toolTip = "Show or hide photos with no color label (⇧⌘U)"
+                b.setAccessibilityLabel("No color")
             } else {
+                let dot = CALayer()
+                dot.frame = CGRect(x: 3, y: 3, width: 12, height: 12)
+                dot.cornerRadius = 6
                 dot.backgroundColor = Theme.labelColors[label].cgColor
-                let key = label == 5 ? "P" : "\(label + 5)"
-                b.toolTip = "Show \(Theme.labelNames[label].lowercased())-labeled (key \(key))"
+                b.layer?.addSublayer(dot)
+                b.toolTip = "Show or hide \(Theme.labelNames[label].lowercased())-labeled photos"
+                b.setAccessibilityLabel(Theme.labelNames[label])
             }
-            b.layer?.addSublayer(dot)
             b.translatesAutoresizingMaskIntoConstraints = false
             b.widthAnchor.constraint(equalToConstant: 18).isActive = true
             b.heightAnchor.constraint(equalToConstant: 18).isActive = true
@@ -231,36 +229,61 @@ final class ColorFilterBar: NSView {
         restyle()
     }
 
+    /// Hollow rounded square with a slash — the "unmarked" box at the end
+    /// of a Photo Mechanic color-class bar. Stroke stays white; the button's
+    /// alpha is what dims it when the class is hidden.
+    private static func noColorSwatch() -> CALayer {
+        let host = CALayer()
+        host.frame = CGRect(x: 3, y: 3, width: 12, height: 12)
+        let stroke = NSColor.white.withAlphaComponent(0.92).cgColor
+        let box = CAShapeLayer()
+        box.path = CGPath(roundedRect: CGRect(x: 0.75, y: 0.75, width: 10.5, height: 10.5),
+                          cornerWidth: 2, cornerHeight: 2, transform: nil)
+        box.fillColor = NSColor.clear.cgColor
+        box.strokeColor = stroke
+        box.lineWidth = 1.25
+        host.addSublayer(box)
+        let slash = CAShapeLayer()
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 2.6, y: 2.4))
+        path.addLine(to: CGPoint(x: 9.4, y: 9.6))
+        slash.path = path
+        slash.strokeColor = stroke
+        slash.lineWidth = 1.25
+        slash.lineCap = .round
+        host.addSublayer(slash)
+        return host
+    }
+
     required init?(coder: NSCoder) { fatalError("not used") }
 
     @objc private func tapped(_ sender: NSButton) {
-        // Multi-select: each dot toggles; selected colors combine as OR.
-        if selected.contains(sender.tag) {
-            selected.remove(sender.tag)
-        } else {
-            selected.insert(sender.tag)
-        }
+        filter = filter.toggling(sender.tag)
         restyle(animated: true)
-        onChange?(selected)
+        onChange?(filter)
     }
 
-    /// Programmatic clear - does NOT fire onChange.
+    /// Programmatic update — does NOT fire onChange.
+    func setFilter(_ filter: ColorLabelFilter.State) {
+        self.filter = filter
+        restyle(animated: false)
+    }
+
+    /// Back to every class visible — does NOT fire onChange.
     func clear() {
-        guard !selected.isEmpty else { return }
-        selected = []
+        guard filter.hidesAnything else { return }
+        filter = .showAll
         restyle(animated: true)
     }
 
     private func restyle(animated: Bool = false) {
         let apply = {
             for b in self.buttons {
-                let on = self.selected.contains(b.tag)
-                b.layer?.borderWidth = on ? 1.5 : 0
-                b.layer?.borderColor = NSColor.white.withAlphaComponent(0.9).cgColor
+                let on = self.filter.shows(label: b.tag)
                 let target: CGFloat
-                if self.selected.isEmpty || on { target = 1.0 }
-                else if b.tag == self.hovered { target = 0.7 }
-                else { target = 0.35 }
+                if on { target = 1.0 }
+                else if b.tag == self.hovered { target = 0.55 }
+                else { target = 0.28 }
                 (animated ? b.animator() : b).alphaValue = target
             }
         }
@@ -296,8 +319,8 @@ final class ColorFilterBar: NSView {
 /// The star filter, resolved: five stars and a threshold - exactly like
 /// rating itself. Click the 3rd star → show 3★ & up (stars 1–3 light
 /// amber); click the same star again → back to everything. Stars are a
-/// SCALE, so one threshold beats toggling levels; colors are CATEGORIES,
-/// so the dots stay multi-select. Rejects remains its own exclusive pile.
+/// SCALE, so one threshold beats toggling levels. Color classes are the
+/// on/off boxes beside this bar. Rejects remains its own exclusive pile.
 /// Lightroom's rating comparator: at least / exactly / at most.
 /// "At most 3★" includes unrated - that's the to-do pile.
 enum RatingComparison: Int {
