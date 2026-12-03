@@ -429,9 +429,6 @@ final class PreviewOverlayView: NSView {
         filmstripView.isSelectable = true
         filmstripView.allowsMultipleSelection = true
         filmstripView.allowsEmptySelection = true
-        // The amber ring is drawn by the cell. The system highlight would
-        // stack a second rectangle on top of it.
-        filmstripView.selectionHighlightStyle = NSCollectionView.SelectionHighlightStyle.none
         filmstripView.backgroundColors = [.clear]
         filmstripView.register(FilmstripItem.self, forItemWithIdentifier: FilmstripItem.identifier)
         filmstripView.shiftRangeHandler = { [weak self] item in
