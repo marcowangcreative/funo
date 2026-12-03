@@ -371,6 +371,22 @@ final class MainSplitViewController: NSSplitViewController {
             // by id so a hidden photo doesn't land the grid on the wrong one.
             let currentID = overlay?.focusedAssetID
                 ?? scope[max(0, min(lastIndex, scope.count - 1))].id
+            // A range built in the filmstrip replaces the grid selection.
+            // Navigating without shift/⌘ leaves a single photo selected;
+            // a scoped session then keeps the working set it was opened with.
+            let picked = overlay?.selectedAssetIDs ?? []
+            if picked.count >= 2 {
+                let visible = Set(self.grid.displayedAssets.map(\.id))
+                let ids = picked.filter { visible.contains($0) }
+                if ids.count >= 2 {
+                    self.closePreview()
+                    let focus = visible.contains(currentID) ? currentID : ids.first
+                    if let focus {
+                        self.grid.select(ids: ids, focusID: focus)
+                    }
+                    return
+                }
+            }
             if scoped {
                 self.closePreview()
                 let ids = scope.map(\.id)

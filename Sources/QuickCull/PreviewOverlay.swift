@@ -140,15 +140,19 @@ final class FilmstripItem: NSCollectionViewItem {
         ])
     }
 
-    func configure(asset: PhotoAsset, isCurrent: Bool) {
+    func configure(asset: PhotoAsset, isCurrent: Bool, isSelected: Bool) {
         representedURL = asset.url
         let id = asset.id
         let rejected = RatingsStore.shared.isRejected(id)
         let rating = RatingsStore.shared.rating(for: id)
         let color = RatingsStore.shared.colorLabel(for: id)
 
-        view.alphaValue = rejected ? 0.22 : (isCurrent ? 1.0 : 0.55)
-        view.layer?.borderWidth = isCurrent ? 2 : 0
+        // Selected frames wear the amber ring. The open frame stays bright
+        // so it doesn't disappear into the strip, and a lone current photo
+        // (always selected until a ⌘-click turns it off) looks as before.
+        let bright = isCurrent || isSelected
+        view.alphaValue = rejected ? 0.22 : (bright ? 1.0 : 0.55)
+        view.layer?.borderWidth = isSelected ? 2 : 0
         view.layer?.borderColor = Theme.accent.cgColor
 
         colorStrip.isHidden = color == 0
@@ -224,7 +228,7 @@ final class PreviewOverlayView: NSView {
     private let zoomLabel = NSTextField(labelWithString: "")
     private let hintLabel = NSStackView()
     private let filmstripLayout = NSCollectionViewFlowLayout()
-    private let filmstripView = NSCollectionView()
+    private let filmstripView = CullCollectionView()
     private let filmstripScroll = NSScrollView()
     private let filmstripHandle = FilmstripResizeHandle()
     private var filmstripHeightConstraint: NSLayoutConstraint!
@@ -292,6 +296,9 @@ final class PreviewOverlayView: NSView {
 
     private var assets: [PhotoAsset] = []
     private var index: Int = 0
+    /// Selection inside the filmstrip. The order is `assets`, which is
+    /// already the filtered / scoped roll, so hidden photos are never in it.
+    private var photoSelection = PhotoSelection<String>()
     private var atFit = true
     private var fullResLoaded = false
     private var showGeneration = 0
@@ -310,6 +317,12 @@ final class PreviewOverlayView: NSView {
     var focusedAssetID: String? {
         guard assets.indices.contains(index) else { return nil }
         return assets[index].id
+    }
+
+    /// Filmstrip selection in visible order. A multi-selection here is
+    /// what the grid restores when the loupe closes.
+    var selectedAssetIDs: [String] {
+        assets.map(\.id).filter { photoSelection.selected.contains($0) }
     }
 
     override var acceptsFirstResponder: Bool { true }
@@ -414,9 +427,25 @@ final class PreviewOverlayView: NSView {
         filmstripView.dataSource = self
         filmstripView.delegate = self
         filmstripView.isSelectable = true
-        filmstripView.allowsMultipleSelection = false
+        filmstripView.allowsMultipleSelection = true
+        filmstripView.allowsEmptySelection = true
+        // The amber ring is drawn by the cell. The system highlight would
+        // stack a second rectangle on top of it.
+        filmstripView.selectionHighlightStyle = NSCollectionView.SelectionHighlightStyle.none
         filmstripView.backgroundColors = [.clear]
         filmstripView.register(FilmstripItem.self, forItemWithIdentifier: FilmstripItem.identifier)
+        filmstripView.shiftRangeHandler = { [weak self] item in
+            self?.filmstripShiftClick(item) ?? false
+        }
+        filmstripView.commandClickHandler = { [weak self] item in
+            self?.filmstripCommandClick(item)
+        }
+        filmstripView.plainClickHandler = { [weak self] item in
+            self?.filmstripPlainClick(item)
+        }
+        filmstripView.backgroundSelectionHandler = { [weak self] in
+            self?.adoptFilmstripCollectionSelection()
+        }
 
         filmstripScroll.documentView = filmstripView
         filmstripScroll.drawsBackground = false
@@ -698,7 +727,14 @@ final class PreviewOverlayView: NSView {
     func present(assets: [PhotoAsset], startIndex: Int) {
         self.assets = assets
         self.index = max(0, min(startIndex, assets.count - 1))
+        photoSelection = PhotoSelection(order: assets.map(\.id))
+        if self.assets.indices.contains(index) {
+            photoSelection.click(self.assets[index].id)
+        }
+        filmstripView.suspendsSelectionDelegate = true
         filmstripView.reloadData()
+        filmstripView.suspendsSelectionDelegate = false
+        applyFilmstripSelection()
         showCurrent()
     }
 
@@ -886,7 +922,8 @@ final class PreviewOverlayView: NSView {
         for ip in filmstripView.indexPathsForVisibleItems() {
             guard ip.item < assets.count,
                   let item = filmstripView.item(at: ip) as? FilmstripItem else { continue }
-            item.configure(asset: assets[ip.item], isCurrent: ip.item == index)
+            item.configure(asset: assets[ip.item], isCurrent: ip.item == index,
+                           isSelected: filmstripIsSelected(ip.item))
         }
         // Right after present() the strip hasn't been laid out yet, so an
         // immediate scroll silently no-ops and the strip sits at the start
@@ -900,7 +937,8 @@ final class PreviewOverlayView: NSView {
             for ip in self.filmstripView.indexPathsForVisibleItems() {
                 guard ip.item < self.assets.count,
                       let item = self.filmstripView.item(at: ip) as? FilmstripItem else { continue }
-                item.configure(asset: self.assets[ip.item], isCurrent: ip.item == self.index)
+                item.configure(asset: self.assets[ip.item], isCurrent: ip.item == self.index,
+                               isSelected: self.filmstripIsSelected(ip.item))
             }
         }
     }
@@ -1400,7 +1438,93 @@ final class PreviewOverlayView: NSView {
         let next = index + delta
         guard next >= 0, next < assets.count else { return }
         index = next
+        photoSelection.setOrder(assets.map(\.id))
+        photoSelection.click(assets[index].id)
+        applyFilmstripSelection()
         showCurrent()
+    }
+
+    /// ⇧-arrow in the loupe. Same anchor model as the grid: the range
+    /// grows or shrinks and photos committed with ⌘-click stay selected.
+    /// The stage follows the free end so the frame you extended to is the
+    /// one on screen.
+    private func extendFilmstrip(by delta: Int) {
+        guard !assets.isEmpty else { return }
+        photoSelection.setOrder(assets.map(\.id))
+        guard let id = photoSelection.extendLead(by: delta),
+              let item = assets.firstIndex(where: { $0.id == id }) else { return }
+        let moved = item != index
+        index = item
+        applyFilmstripSelection()
+        if moved { showCurrent() } else { refreshFilmstrip() }
+    }
+
+    private func filmstripPlainClick(_ item: Int) {
+        guard assets.indices.contains(item) else { return }
+        index = item
+        photoSelection.setOrder(assets.map(\.id))
+        photoSelection.click(assets[item].id)
+        applyFilmstripSelection()
+        showCurrent()
+    }
+
+    @discardableResult
+    private func filmstripShiftClick(_ item: Int) -> Bool {
+        guard assets.indices.contains(item) else { return false }
+        photoSelection.setOrder(assets.map(\.id))
+        photoSelection.shiftClick(assets[item].id)
+        let moved = item != index
+        index = item
+        applyFilmstripSelection()
+        if moved { showCurrent() } else { refreshFilmstrip() }
+        return true
+    }
+
+    private func filmstripCommandClick(_ item: Int) {
+        guard assets.indices.contains(item) else { return }
+        photoSelection.setOrder(assets.map(\.id))
+        photoSelection.commandClick(assets[item].id)
+        applyFilmstripSelection()
+        refreshFilmstrip()
+    }
+
+    private func filmstripIsSelected(_ item: Int) -> Bool {
+        guard assets.indices.contains(item) else { return false }
+        return photoSelection.selected.contains(assets[item].id)
+    }
+
+    private func applyFilmstripSelection() {
+        let desired = Set(photoSelection.selectedIndexes.map { IndexPath(item: $0, section: 0) })
+        let current = filmstripView.selectionIndexPaths
+        if desired == current { return }
+        filmstripView.suspendsSelectionDelegate = true
+        defer { filmstripView.suspendsSelectionDelegate = false }
+        if desired.isEmpty {
+            filmstripView.deselectAll(nil)
+            return
+        }
+        let remove = current.subtracting(desired)
+        let add = desired.subtracting(current)
+        if !remove.isEmpty { filmstripView.deselectItems(at: remove) }
+        if !add.isEmpty { filmstripView.selectItems(at: add, scrollPosition: []) }
+    }
+
+    /// Rubber-band in the strip. The stage stays on the open frame.
+    private func adoptFilmstripCollectionSelection() {
+        photoSelection.setOrder(assets.map(\.id))
+        let ids = Set(filmstripView.selectionIndexPaths.compactMap { ip -> String? in
+            guard ip.item < assets.count else { return nil }
+            return assets[ip.item].id
+        })
+        if ids == photoSelection.selected { return }
+        if ids.isEmpty {
+            photoSelection.clear()
+        } else if let id = ids.first, ids.count == 1 {
+            photoSelection.click(id)
+        } else {
+            photoSelection.select(ids: ids, focus: nil)
+        }
+        refreshFilmstrip()
     }
 
     /// Rebuild the filmstrip from the grid's filtered list. Hidden photos
@@ -1446,7 +1570,17 @@ final class PreviewOverlayView: NSView {
         let samePhoto = landed == previousID
         assets = merged
         index = landedIndex
+        photoSelection.setOrder(merged.map(\.id))
+        if merged.indices.contains(landedIndex) {
+            let focus = merged[landedIndex].id
+            if photoSelection.anchor == nil || !photoSelection.selected.contains(focus) {
+                photoSelection.retargetAnchor(focus)
+            }
+        }
+        filmstripView.suspendsSelectionDelegate = true
         filmstripView.reloadData()
+        filmstripView.suspendsSelectionDelegate = false
+        applyFilmstripSelection()
         if samePhoto {
             refreshChromeKeepingImage()
             if advanceIfRemains { step(1) }
@@ -1571,8 +1705,14 @@ final class PreviewOverlayView: NSView {
     /// Returns true if the event was consumed.
     func handleKey(_ event: NSEvent) -> Bool {
         switch event.keyCode {
-        case 123: step(-1); return true       // left arrow
-        case 124: step(1); return true        // right arrow
+        case 123: // left — ⇧ extends the anchor range, plain moves one frame
+            if event.modifierFlags.contains(.shift) { extendFilmstrip(by: -1) }
+            else { step(-1) }
+            return true
+        case 124:
+            if event.modifierFlags.contains(.shift) { extendFilmstrip(by: 1) }
+            else { step(1) }
+            return true
         case 48: toggleRail(); return true // tab: whole rail (both cards)
         case 53, 49, 36: close(); return true // esc, space, return
         default: break
@@ -1708,15 +1848,19 @@ extension PreviewOverlayView: NSCollectionViewDataSource, NSCollectionViewDelega
     func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
         let item = collectionView.makeItem(withIdentifier: FilmstripItem.identifier, for: indexPath)
         if let cell = item as? FilmstripItem, indexPath.item < assets.count {
-            cell.configure(asset: assets[indexPath.item], isCurrent: indexPath.item == index)
+            cell.configure(asset: assets[indexPath.item], isCurrent: indexPath.item == index,
+                           isSelected: filmstripIsSelected(indexPath.item))
         }
         return item
     }
 
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
-        guard let ip = indexPaths.first, ip.item < assets.count else { return }
-        collectionView.deselectItems(at: indexPaths) // current state shown via styling
-        index = ip.item
-        showCurrent()
+        guard !filmstripView.suspendsSelectionDelegate else { return }
+        adoptFilmstripCollectionSelection()
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) {
+        guard !filmstripView.suspendsSelectionDelegate else { return }
+        adoptFilmstripCollectionSelection()
     }
 }

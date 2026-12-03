@@ -11,24 +11,76 @@ final class DoubleClickView: NSView {
     }
 }
 
-/// NSCollectionView's built-in shift-click toggles items individually, which
-/// surprises everyone. This subclass gives shift-click Finder semantics:
-/// select the whole contiguous range from the anchor. ⌘-click keeps the
-/// native toggle-individual behavior.
+/// NSCollectionView's built-in shift-click toggles items one at a time.
+/// Clicks on a photo are routed through the Finder anchor model instead:
+/// plain click, ⌘-click, and ⇧-click / ⇧⌘-click. Plain clicks still call
+/// super so dragging the current selection keeps working.
 final class CullCollectionView: NSCollectionView {
     /// Return true if the shift-range selection was handled.
     var shiftRangeHandler: ((Int) -> Bool)?
+    /// ⌘-click toggles one photo and moves the anchor.
+    var commandClickHandler: ((Int) -> Void)?
+    /// Plain click. Invoked on mouse-down, and again after a click on an
+    /// already-selected photo in a multi-selection once we know it was
+    /// not the start of a drag.
+    var plainClickHandler: ((Int) -> Void)?
+    /// Rubber-band or a click in the gaps, after the collection view's
+    /// own tracking finishes.
+    var backgroundSelectionHandler: (() -> Void)?
     /// Build the right-click menu for the item under the cursor (nil = none).
     var contextMenuHandler: ((IndexPath?) -> NSMenu?)?
+    /// While true, selection delegate callbacks are programmatic and must
+    /// not be read back as a new user gesture.
+    var suspendsSelectionDelegate = false
 
     override func mouseDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.shift), !event.modifierFlags.contains(.command) {
-            let point = convert(event.locationInWindow, from: nil)
-            if let ip = indexPathForItem(at: point), shiftRangeHandler?(ip.item) == true {
-                return // handled; don't let the default toggle run
-            }
+        let point = convert(event.locationInWindow, from: nil)
+        let flags = event.modifierFlags
+        guard let ip = indexPathForItem(at: point) else {
+            suspendsSelectionDelegate = true
+            super.mouseDown(with: event)
+            suspendsSelectionDelegate = false
+            backgroundSelectionHandler?()
+            return
         }
+        // ⇧-click and ⇧⌘-click both extend the anchor range. ⌘ alone toggles.
+        if flags.contains(.shift) {
+            if shiftRangeHandler?(ip.item) == true { return }
+        } else if flags.contains(.command), let commandClickHandler {
+            commandClickHandler(ip.item)
+            return
+        }
+        // Control-click opens the context menu. Don't collapse a
+        // multi-selection on the way there; menu(for:) retargets when
+        // the click was outside the selection.
+        if flags.contains(.control) {
+            suspendsSelectionDelegate = true
+            super.mouseDown(with: event)
+            suspendsSelectionDelegate = false
+            return
+        }
+        // Clicking one of several selected photos can be a drag of the
+        // whole set. Collapse to that photo only if the mouse didn't move.
+        if selectionIndexPaths.contains(ip), selectionIndexPaths.count > 1 {
+            let start = event.locationInWindow
+            suspendsSelectionDelegate = true
+            super.mouseDown(with: event)
+            suspendsSelectionDelegate = false
+            let end = NSApp.currentEvent?.locationInWindow ?? start
+            let dx = end.x - start.x
+            let dy = end.y - start.y
+            if dx * dx + dy * dy <= 9 {
+                plainClickHandler?(ip.item)
+            }
+            return
+        }
+        plainClickHandler?(ip.item)
+        suspendsSelectionDelegate = true
         super.mouseDown(with: event)
+        suspendsSelectionDelegate = false
+        if !selectionIndexPaths.contains(ip) {
+            plainClickHandler?(ip.item)
+        }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -278,9 +330,10 @@ final class PhotoGridViewController: NSViewController,
     private let scrollView = NSScrollView()
     private let collectionView = CullCollectionView()
     private let layout = NSCollectionViewFlowLayout()
-    private var selectionAnchor: Int?
-    /// The moving end of a shift-arrow range (anchor stays put).
-    private var shiftFocus: Int?
+    /// Finder-style selection over the photos currently on screen.
+    /// The order is `displayedAssets`: active sort and filters, so a
+    /// hidden photo is never part of a range.
+    private var photoSelection = PhotoSelection<String>()
     private let filterBar = StarFilterBar()
     private let colorFilterBar = ColorFilterBar()
     private let sortBar = FilterBar(titles: SortKey.titles)
@@ -409,7 +462,7 @@ final class PhotoGridViewController: NSViewController,
         collectionView.delegate = self
         collectionView.prefetchDataSource = self
         collectionView.isSelectable = true
-        collectionView.allowsMultipleSelection = true // shift-click ranges, ⌘-click toggles
+        collectionView.allowsMultipleSelection = true // shift ranges, ⌘ toggles
         applySurround()
         NotificationCenter.default.addObserver(self, selector: #selector(surroundChanged(_:)),
                                                name: Theme.surroundChanged, object: nil)
@@ -418,7 +471,16 @@ final class PhotoGridViewController: NSViewController,
         collectionView.setDraggingSourceOperationMask(.move, forLocal: true)
         collectionView.setDraggingSourceOperationMask(.copy, forLocal: false)
         collectionView.shiftRangeHandler = { [weak self] target in
-            self?.selectRange(to: target) ?? false
+            self?.shiftClick(index: target) ?? false
+        }
+        collectionView.commandClickHandler = { [weak self] target in
+            self?.commandClick(index: target)
+        }
+        collectionView.plainClickHandler = { [weak self] target in
+            self?.select(index: target, scroll: false)
+        }
+        collectionView.backgroundSelectionHandler = { [weak self] in
+            self?.adoptCollectionSelection()
         }
         collectionView.contextMenuHandler = { [weak self] ip in
             self?.buildContextMenu(for: ip)
@@ -1075,7 +1137,9 @@ final class PhotoGridViewController: NSViewController,
         let savedOrigin: NSPoint? = (preserveScrollOnNextApply || keepSelection)
             ? scrollView.contentView.bounds.origin : nil
         preserveScrollOnNextApply = false
+        collectionView.suspendsSelectionDelegate = true
         collectionView.reloadData()
+        collectionView.suspendsSelectionDelegate = false
         if let savedOrigin {
             scrollView.layoutSubtreeIfNeeded()
             let maxY = max(0, collectionView.frame.height - scrollView.contentView.bounds.height)
@@ -1099,14 +1163,14 @@ final class PhotoGridViewController: NSViewController,
             } else if !displayedAssets.isEmpty {
                 select(index: 0)
             } else {
-                onSelectionChanged?(nil)
+                noteClearedSelection()
             }
         } else if let pending = pendingSelection {
             pendingSelection = nil
             if !displayedAssets.isEmpty {
                 select(index: min(pending, displayedAssets.count - 1))
             } else {
-                onSelectionChanged?(nil)
+                noteClearedSelection()
             }
         } else if keepSelection {
             let visible = Set(displayedAssets.map(\.id))
@@ -1122,12 +1186,12 @@ final class PhotoGridViewController: NSViewController,
                 // photo of that set.
                 select(index: 0)
             } else {
-                onSelectionChanged?(nil)
+                noteClearedSelection()
             }
         } else if !displayedAssets.isEmpty {
             select(index: 0)
         } else {
-            onSelectionChanged?(nil)
+            noteClearedSelection()
         }
         updateFilterStrip()
         updateStatus()
@@ -1310,16 +1374,17 @@ final class PhotoGridViewController: NSViewController,
     // MARK: - Bulk operations
 
     func selectAllVisible() {
-        collectionView.selectAll(nil)
-        // A full selection has no single anchor; clear it so the next shift-
-        // click establishes one instead of ranging from photo 0 (the min index).
-        selectionAnchor = nil
+        photoSelection.setOrder(displayedAssets.map(\.id))
+        photoSelection.selectAll()
+        applySelection(scrollTo: nil)
         if let first = displayedAssets.first { onSelectionChanged?(first) }
         flash("\(displayedAssets.count) selected")
     }
 
     func deselectAll() {
-        collectionView.deselectAll(nil)
+        photoSelection.setOrder(displayedAssets.map(\.id))
+        photoSelection.clear()
+        applySelection(scrollTo: nil)
         onSelectionChanged?(nil)
         flash("Selection cleared")
     }
@@ -1499,7 +1564,10 @@ final class PhotoGridViewController: NSViewController,
             // The moved photos are GONE - clear selection before the reload,
             // or the collection view re-applies the old index paths to
             // whatever photos now occupy those positions ("random" highlight).
+            self.photoSelection.clear()
+            self.collectionView.suspendsSelectionDelegate = true
             self.collectionView.deselectItems(at: self.collectionView.selectionIndexPaths)
+            self.collectionView.suspendsSelectionDelegate = false
             self.preserveScrollOnNextApply = true
             self.loadFolder(folder)
         }
@@ -1617,26 +1685,19 @@ final class PhotoGridViewController: NSViewController,
         flash(text, duration: 5.0, undoable: true)
     }
 
-    /// Re-select a set of photos by id (display order preserved by the
-    /// collection view), focusing/scrolling to one of them - used when
-    /// returning from a selection-scoped expanded pass so the working set
-    /// survives the round trip.
+    /// Re-select a set of photos by id, focusing/scrolling to one of them —
+    /// used when returning from a selection-scoped expanded pass so the
+    /// working set survives the round trip. The focus is the anchor; a
+    /// later shift-click extends from it and keeps the set.
     func select(ids: [String], focusID: String) {
-        let wanted = Set(ids)
-        var paths: Set<IndexPath> = []
-        var focusPath: IndexPath?
-        for (i, asset) in displayedAssets.enumerated() where wanted.contains(asset.id) {
-            let ip = IndexPath(item: i, section: 0)
-            paths.insert(ip)
-            if asset.id == focusID { focusPath = ip }
-        }
-        guard !paths.isEmpty else { return }
-        collectionView.deselectItems(at: collectionView.selectionIndexPaths)
-        collectionView.selectItems(at: paths, scrollPosition: [])
-        if let fp = focusPath {
-            collectionView.scrollToItems(at: [fp], scrollPosition: .nearestHorizontalEdge)
-            selectionAnchor = fp.item
-        }
+        photoSelection.setOrder(displayedAssets.map(\.id))
+        let visible = Set(displayedAssets.map(\.id))
+        let wanted = ids.filter { visible.contains($0) }
+        guard !wanted.isEmpty else { return }
+        let focus = visible.contains(focusID) ? focusID : nil
+        photoSelection.select(ids: wanted, focus: focus)
+        let scrollIndex = displayedAssets.firstIndex { $0.id == (focus ?? photoSelection.anchor ?? "") }
+        applySelection(scrollTo: scrollIndex)
         if let asset = selectedAsset { onSelectionChanged?(asset) }
     }
 
@@ -1646,54 +1707,49 @@ final class PhotoGridViewController: NSViewController,
         displayedAssets.enumerated().map { ($0.offset, $0.element.filename) }
     }
 
-    func select(index: Int) {
-        guard index >= 0, index < displayedAssets.count else { return }
-        let ip = IndexPath(item: index, section: 0)
-        collectionView.deselectItems(at: collectionView.selectionIndexPaths)
-        collectionView.selectItems(at: [ip], scrollPosition: .nearestHorizontalEdge)
-        selectionAnchor = index
-        shiftFocus = nil
-        // Warm the full preview so Space is instant - but not on a memory
-        // card, where arrow-scrolling would trigger a multi-MB read per
-        // keystroke and starve the thumbnails.
+    func select(index: Int, scroll: Bool = true) {
+        guard displayedAssets.indices.contains(index) else { return }
+        photoSelection.setOrder(displayedAssets.map(\.id))
+        photoSelection.click(displayedAssets[index].id)
+        revealSingleSelection(at: index, scroll: scroll)
+    }
+
+    /// ⇧-click and ⇧⌘-click. With no anchor (right after Select All) this
+    /// click becomes the anchor and selects only that photo.
+    @discardableResult
+    private func shiftClick(index: Int) -> Bool {
+        guard displayedAssets.indices.contains(index) else { return false }
+        photoSelection.setOrder(displayedAssets.map(\.id))
+        let extending = photoSelection.anchor != nil
+        photoSelection.shiftClick(displayedAssets[index].id)
+        applySelection(scrollTo: nil)
+        onSelectionChanged?(displayedAssets[index])
+        if extending {
+            flash("\(photoSelection.selected.count) selected")
+        }
+        return true
+    }
+
+    private func commandClick(index: Int) {
+        guard displayedAssets.indices.contains(index) else { return }
+        photoSelection.setOrder(displayedAssets.map(\.id))
+        photoSelection.commandClick(displayedAssets[index].id)
+        applySelection(scrollTo: nil)
         let url = displayedAssets[index].url
         if !FileOps.isOnRemovableVolume(url) {
             ThumbnailLoader.shared.prefetch(url, maxPixel: ThumbnailLoader.previewPixelSize)
         }
-        FaceAnalyzer.shared.prioritize(displayedAssets[index].id)
         onSelectionChanged?(displayedAssets[index])
     }
 
-    /// Finder-style shift-click: select everything between the anchor and
-    /// the clicked item.
-    private func selectRange(to target: Int) -> Bool {
-        guard target >= 0, target < displayedAssets.count else { return false }
-        // No established anchor (e.g. right after Select All): this shift-click
-        // BECOMES the anchor and selects just this item, so the next shift-click
-        // extends from here rather than bouncing to the first photo.
-        guard let anchor = selectionAnchor else {
-            select(index: target)
-            return true
-        }
-        let range = min(anchor, target)...max(anchor, target)
-        let ips = Set(range.map { IndexPath(item: $0, section: 0) })
-        collectionView.deselectItems(at: collectionView.selectionIndexPaths)
-        collectionView.selectItems(at: ips, scrollPosition: [])
-        onSelectionChanged?(displayedAssets[target])
-        flash("\(ips.count) selected")
-        return true
+    func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
+        guard !self.collectionView.suspendsSelectionDelegate else { return }
+        adoptCollectionSelection()
     }
 
-    func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
-        if let ip = indexPaths.first, ip.item < displayedAssets.count {
-            // Plain and ⌘ clicks move the range anchor (Finder behavior).
-            selectionAnchor = ip.item
-            let url = displayedAssets[ip.item].url
-            if !FileOps.isOnRemovableVolume(url) {
-                ThumbnailLoader.shared.prefetch(url, maxPixel: ThumbnailLoader.previewPixelSize)
-            }
-            onSelectionChanged?(displayedAssets[ip.item])
-        }
+    func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) {
+        guard !self.collectionView.suspendsSelectionDelegate else { return }
+        adoptCollectionSelection()
     }
 
     private var columnsCount: Int {
@@ -1702,29 +1758,94 @@ final class PhotoGridViewController: NSViewController,
         return max(1, Int((usable + layout.minimumInteritemSpacing) / per))
     }
 
-    /// Arrow keys: plain moves the single selection; ⇧ grows/shrinks a
-    /// range from the anchor as you go (Finder semantics).
+    /// Arrow keys. Plain arrows collapse to one photo. ⇧-arrows grow or
+    /// shrink the anchor range and leave committed photos selected.
+    /// ⇧⌘-arrows never reach here — the key monitor gives command combos
+    /// to the menus — so the only selection keys in this handler are arrows.
     private func arrow(_ delta: Int, shift: Bool) -> Bool {
         guard !displayedAssets.isEmpty else { return true }
-        guard shift else { shiftFocus = nil; moveSelection(delta); return true }
-        if selectionAnchor == nil { selectionAnchor = selectedIndex ?? 0 }
-        let base = shiftFocus ?? selectedIndex ?? selectionAnchor ?? 0
-        let target = max(0, min(displayedAssets.count - 1, base + delta))
-        shiftFocus = target
-        _ = selectRange(to: target)     // selects anchor…target, anchor unchanged
-        collectionView.scrollToItems(at: [IndexPath(item: target, section: 0)],
-                                     scrollPosition: .nearestHorizontalEdge)
+        photoSelection.setOrder(displayedAssets.map(\.id))
+        if shift {
+            guard let id = photoSelection.extendLead(by: delta),
+                  let target = displayedAssets.firstIndex(where: { $0.id == id }) else { return true }
+            applySelection(scrollTo: target)
+            onSelectionChanged?(displayedAssets[target])
+            flash("\(photoSelection.selected.count) selected")
+            return true
+        }
+        guard let id = photoSelection.move(by: delta),
+              let target = displayedAssets.firstIndex(where: { $0.id == id }) else { return true }
+        revealSingleSelection(at: target, scroll: true)
         return true
     }
 
-    private func moveSelection(_ delta: Int) {
-        guard !displayedAssets.isEmpty else { return }
-        // With a multi-selection, arrows anchor on the edge in travel direction
-        // and collapse back to a single selection (Finder behavior).
-        let items = collectionView.selectionIndexPaths.map { $0.item }
-        let current = (delta > 0 ? items.max() : items.min()) ?? 0
-        let target = max(0, min(displayedAssets.count - 1, current + delta))
-        select(index: target)
+    /// Push the model into the collection view without treating the update
+    /// as a new click.
+    private func applySelection(scrollTo index: Int?) {
+        let desired = Set(photoSelection.selectedIndexes.map { IndexPath(item: $0, section: 0) })
+        let current = collectionView.selectionIndexPaths
+        if desired == current, index == nil { return }
+        collectionView.suspendsSelectionDelegate = true
+        defer { collectionView.suspendsSelectionDelegate = false }
+        if desired.isEmpty {
+            collectionView.deselectAll(nil)
+        } else if !displayedAssets.isEmpty, desired.count == displayedAssets.count {
+            collectionView.selectAll(nil)
+        } else {
+            let remove = current.subtracting(desired)
+            let add = desired.subtracting(current)
+            if !remove.isEmpty { collectionView.deselectItems(at: remove) }
+            if !add.isEmpty { collectionView.selectItems(at: add, scrollPosition: []) }
+        }
+        if let index, displayedAssets.indices.contains(index) {
+            collectionView.scrollToItems(at: [IndexPath(item: index, section: 0)],
+                                         scrollPosition: .nearestHorizontalEdge)
+        }
+    }
+
+    /// Click or arrow landed on one photo. `scroll` is false for a mouse
+    /// click that's already under the cursor.
+    private func revealSingleSelection(at index: Int, scroll: Bool) {
+        applySelection(scrollTo: scroll ? index : nil)
+        let asset = displayedAssets[index]
+        // Warm the full preview so Space is instant - but not on a memory
+        // card, where arrow-scrolling would trigger a multi-MB read per
+        // keystroke and starve the thumbnails.
+        if !FileOps.isOnRemovableVolume(asset.url) {
+            ThumbnailLoader.shared.prefetch(asset.url, maxPixel: ThumbnailLoader.previewPixelSize)
+        }
+        FaceAnalyzer.shared.prioritize(asset.id)
+        onSelectionChanged?(asset)
+    }
+
+    private func noteClearedSelection() {
+        photoSelection.setOrder(displayedAssets.map(\.id))
+        photoSelection.clear()
+        applySelection(scrollTo: nil)
+        onSelectionChanged?(nil)
+    }
+
+    /// Rubber-band and any other system selection change. Item clicks are
+    /// applied by the model before the collection view mutates.
+    private func adoptCollectionSelection() {
+        photoSelection.setOrder(displayedAssets.map(\.id))
+        let ids = Set(collectionView.selectionIndexPaths.compactMap { ip -> String? in
+            guard ip.item < displayedAssets.count else { return nil }
+            return displayedAssets[ip.item].id
+        })
+        if ids == photoSelection.selected { return }
+        if ids.isEmpty {
+            photoSelection.clear()
+            onSelectionChanged?(nil)
+        } else if let id = ids.first, ids.count == 1 {
+            photoSelection.click(id)
+            if let asset = displayedAssets.first(where: { $0.id == id }) {
+                onSelectionChanged?(asset)
+            }
+        } else {
+            photoSelection.select(ids: ids, focus: nil)
+            onSelectionChanged?(selectedAsset)
+        }
     }
 
     // MARK: - Keyboard (called from the app-level key monitor)
